@@ -47,15 +47,14 @@ Telegram-бот для автоматической продажи **Telegram St
 
 ### 2. Запуск на Windows
 ```powershell
-py -3.12 -m pip install -r requirements.txt
-py -3.12 run.py
+python -m pip install -r requirements.txt
+python main.py
 ```
-Или просто запустите **`start.bat`**.
 *(Примечание: стандартный `python -m venv .venv` не создаётся в папках, в имени которых есть `;`, например `telega ;3`. Если захотите использовать отдельное `.venv`, переименуйте папку без `;`.)*
 
 ---
 
 ## Тестирование
 ```powershell
-py -3.12 -m pytest -v
+python -m pytest -v
 ```
