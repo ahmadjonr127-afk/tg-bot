@@ -5,19 +5,19 @@ import logging
 from decimal import Decimal
 
 from aiogram import F, Router
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
 from bot.config import Settings
 from bot.database import Database, OrderStatus, ProductType
+from bot.i18n import ALL_MENU_BUTTON_TEXTS, LOCALES, get_locale
+from bot.keyboards.media_kb import media_hub_inline_kb
+from bot.keyboards.movie_kb import movies_prompt_inline_kb
 from bot.keyboards.user_kb import (
     BTN_BUY_PREMIUM,
     BTN_BUY_STARS,
-    BTN_HELP,
-    BTN_ORDERS,
-    BTN_RATE,
     PREMIUM_MONTHS,
     cancel_flow_kb,
     invoice_kb,
@@ -26,6 +26,7 @@ from bot.keyboards.user_kb import (
     premium_months_kb,
     recipient_kb,
     stars_amount_kb,
+    welcome_onboarding_kb,
 )
 from bot.services.fragment_service import FragmentService, describe_fragment_error
 from bot.services.order_processor import OrderProcessor
@@ -41,6 +42,12 @@ from bot.utils import (
 
 logger = logging.getLogger(__name__)
 router = Router(name="user")
+
+BUY_STARS_TEXTS = frozenset(loc.btn_buy_stars for loc in LOCALES.values())
+BUY_PREMIUM_TEXTS = frozenset(loc.btn_buy_premium for loc in LOCALES.values())
+RATE_TEXTS = frozenset(loc.btn_rate for loc in LOCALES.values())
+ORDERS_TEXTS = frozenset(loc.btn_orders for loc in LOCALES.values())
+HELP_TEXTS = frozenset(loc.btn_help for loc in LOCALES.values())
 
 
 class BuyFlowFSM(StatesGroup):
@@ -66,6 +73,17 @@ async def _register_user(db: Database, message: Message) -> None:
     )
 
 
+async def _get_preferred_self_username(db: Database, user_id: int | None, tg_username: str | None) -> str | None:
+    if tg_username:
+        return tg_username
+    if user_id is None:
+        return None
+    profile = await db.get_user_profile(user_id)
+    if profile and profile.account_username:
+        return profile.account_username.lstrip("@")
+    return None
+
+
 async def _can_open_shop(
     message: Message,
     settings: Settings,
@@ -85,57 +103,85 @@ async def _can_open_shop(
 
 @router.message(CommandStart())
 @router.message(Command("menu"))
-async def cmd_start(message: Message, state: FSMContext, db: Database, settings: Settings) -> None:
+async def cmd_start(
+    message: Message,
+    state: FSMContext,
+    db: Database,
+    settings: Settings,
+    command: CommandObject | None = None,
+) -> None:
     await state.clear()
     await _register_user(db, message)
-    is_admin = message.from_user is not None and _is_admin(message.from_user.id, settings)
-    name = html.escape(message.from_user.first_name if message.from_user else "друг")
+    user = message.from_user
+    is_admin = user is not None and _is_admin(user.id, settings)
+    lang = await db.get_user_language(user.id, default=settings.default_lang) if user else settings.default_lang
+    loc = get_locale(lang)
+
+    deep_arg = (command.args or "").strip().lower() if command and command.args else ""
+    if deep_arg == "movies":
+        from bot.handlers.movies import MoviesFSM
+
+        movie_cfg = await db.get_movie_settings()
+        if not movie_cfg.movies_enabled and not is_admin:
+            await message.answer(loc.movies_disabled, reply_markup=main_menu_kb(is_admin=is_admin, lang=lang))
+            return
+        await state.set_state(MoviesFSM.waiting_query)
+        await message.answer(loc.movies_prompt, reply_markup=movies_prompt_inline_kb(loc))
+        return
+    if deep_arg == "music":
+        await message.answer(loc.media_hub_prompt, reply_markup=media_hub_inline_kb(loc))
+        return
+
+    profile = await db.get_user_profile(user.id) if user else None
+    is_registered = bool(profile and profile.is_registered)
+
+    name = html.escape(user.first_name if user else "друг")
+    reg_hint = ""
+    if not is_registered:
+        reg_hint = f"\n\n💡 <i>{loc.btn_profile}: /register | {loc.btn_language}: /lang</i>"
+
     id_hint = ""
-    if not settings.admin_ids and message.from_user is not None:
+    if not settings.admin_ids and user is not None:
         id_hint = (
-            f"\n\n🆔 <b>Ваш Telegram ID:</b> <code>{message.from_user.id}</code>\n"
+            f"\n\n🆔 <b>Ваш Telegram ID:</b> <code>{user.id}</code>\n"
             f"<i>Добавьте его в ADMIN_IDS в .env, чтобы получить доступ к админ-панели.</i>"
         )
+
     await message.answer(
-        (
-            f"👋 Привет, <b>{name}</b>!\n\n"
-            f"Я бот для автоматической покупки <b>Telegram Stars ⭐</b> и <b>Telegram Premium 👑</b> напрямую через Fragment.\n"
-            f"• Мгновенная автодоставка на любой <code>@username</code>\n"
-            f"• Оплата в <b>TON</b> или <b>USDT (сеть TON)</b> с автопроверкой в блокчейне\n"
-            f"• Подходит для Telegram Wallet (TON Space), Tonkeeper и MyTonWallet\n\n"
-            f"Выберите действие в меню ниже 👇"
-            f"{id_hint}"
-        ),
-        reply_markup=main_menu_kb(is_admin=is_admin),
+        loc.welcome_text.format(name=name, reg_hint=reg_hint, id_hint=id_hint),
+        reply_markup=main_menu_kb(is_admin=is_admin, lang=lang),
     )
+    if not is_registered:
+        onboarding_kb = welcome_onboarding_kb(loc, is_registered=False)
+        if onboarding_kb is not None:
+            await message.answer(loc.choose_language_title, reply_markup=onboarding_kb)
 
 
 @router.message(Command("help"))
-@router.message(F.text == BTN_HELP)
-async def cmd_help(message: Message, state: FSMContext, settings: Settings) -> None:
+@router.message(F.text.in_(HELP_TEXTS))
+async def cmd_help(message: Message, state: FSMContext, db: Database, settings: Settings) -> None:
     await state.clear()
+    user_id = message.from_user.id if message.from_user else None
+    lang = await db.get_user_language(user_id, default=settings.default_lang) if user_id else settings.default_lang
+    loc = get_locale(lang)
+
     support = (
-        f"\n🆘 Поддержка: {html.escape(settings.support_contact)}"
+        f"\n\n🆘 Support: {html.escape(settings.support_contact)}"
         if settings.support_contact.strip()
         else ""
     )
     await message.answer(
-        (
-            "<b>ℹ️ Как купить Telegram Stars и Premium:</b>\n\n"
-            "1️⃣ Нажмите <b>⭐ Купить звёзды</b> или <b>👑 Купить Premium</b> и выберите нужный объём/срок.\n"
-            "2️⃣ Укажите <code>@username</code> получателя (себя или друга).\n"
-            "3️⃣ Выберите оплату в <b>TON</b> или <b>USDT (TON)</b>.\n"
-            "4️⃣ Переведите точную сумму на указанный адрес и <b>обязательно укажите комментарий (Memo)</b> — "
-            "по нему бот узнает ваш заказ.\n"
-            "5️⃣ Бот сам найдёт транзакцию в сети TON (обычно за 10–30 секунд) и сразу отправит заказ!\n\n"
-            "⚠️ <i>Если переводите из Telegram Wallet / TON Space — проверяйте сеть TON и комментарий (Memo) перед отправкой.</i>"
-            f"{support}"
+        loc.help_text.format(
+            upload_mb=settings.max_upload_bytes // (1024 * 1024),
+            getfile_mb=settings.max_getfile_bytes // (1024 * 1024),
+            max_minutes=max(1, settings.max_audio_duration // 60),
+            support=support,
         )
     )
 
 
 @router.message(Command("rate"))
-@router.message(F.text == BTN_RATE)
+@router.message(F.text.in_(RATE_TEXTS))
 async def cmd_rate(message: Message, state: FSMContext, db: Database, fragment: FragmentService) -> None:
     await state.clear()
     if not fragment.is_ready:
@@ -192,7 +238,7 @@ async def cmd_rate(message: Message, state: FSMContext, db: Database, fragment: 
 
 
 @router.message(Command("orders"))
-@router.message(F.text == BTN_ORDERS)
+@router.message(F.text.in_(ORDERS_TEXTS))
 async def cmd_my_orders(message: Message, state: FSMContext, db: Database) -> None:
     await state.clear()
     if message.from_user is None:
@@ -214,7 +260,7 @@ async def cmd_my_orders(message: Message, state: FSMContext, db: Database) -> No
 
 
 @router.message(Command("buy"))
-@router.message(F.text == BTN_BUY_STARS)
+@router.message(F.text.in_(BUY_STARS_TEXTS))
 async def start_buy_stars_flow(
     message: Message,
     state: FSMContext,
@@ -241,7 +287,7 @@ async def start_buy_stars_flow(
 
 
 @router.message(Command("premium"))
-@router.message(F.text == BTN_BUY_PREMIUM)
+@router.message(F.text.in_(BUY_PREMIUM_TEXTS))
 async def start_buy_premium_flow(
     message: Message,
     state: FSMContext,
@@ -293,7 +339,7 @@ async def cb_back_to_product(callback: CallbackQuery, state: FSMContext, db: Dat
 
 
 @router.callback_query(BuyFlowFSM.choosing_premium_months, F.data.startswith("buy:premium:"))
-async def cb_choose_premium_months(callback: CallbackQuery, state: FSMContext) -> None:
+async def cb_choose_premium_months(callback: CallbackQuery, state: FSMContext, db: Database) -> None:
     assert callback.data is not None
     try:
         months = int(callback.data.removeprefix("buy:premium:"))
@@ -306,7 +352,9 @@ async def cb_choose_premium_months(callback: CallbackQuery, state: FSMContext) -
 
     await state.update_data(product_type=ProductType.PREMIUM, premium_months=months, stars_amount=0)
     await state.set_state(BuyFlowFSM.choosing_recipient)
-    self_username = callback.from_user.username if callback.from_user else None
+    uid = callback.from_user.id if callback.from_user else None
+    tg_un = callback.from_user.username if callback.from_user else None
+    self_username = await _get_preferred_self_username(db, uid, tg_un)
     if callback.message:
         await callback.message.edit_text(
             f"👑 Выбрано: <b>Telegram Premium ({months} мес.)</b>\n\nКому подарить подписку?",
@@ -347,7 +395,9 @@ async def cb_preset_amount(callback: CallbackQuery, state: FSMContext, db: Datab
 
     await state.update_data(product_type=ProductType.STARS, stars_amount=amount, premium_months=0)
     await state.set_state(BuyFlowFSM.choosing_recipient)
-    self_username = callback.from_user.username if callback.from_user else None
+    uid = callback.from_user.id if callback.from_user else None
+    tg_un = callback.from_user.username if callback.from_user else None
+    self_username = await _get_preferred_self_username(db, uid, tg_un)
     if callback.message:
         await callback.message.edit_text(
             f"⭐ Выбрано: <b>{amount:,} ⭐</b>\n\nКому отправить звёзды?",
@@ -356,7 +406,7 @@ async def cb_preset_amount(callback: CallbackQuery, state: FSMContext, db: Datab
     await callback.answer()
 
 
-@router.message(BuyFlowFSM.entering_custom_amount, F.text, ~F.text.startswith("/"))
+@router.message(BuyFlowFSM.entering_custom_amount, F.text, ~F.text.startswith("/"), ~F.text.in_(ALL_MENU_BUTTON_TEXTS))
 async def msg_custom_amount(message: Message, state: FSMContext, db: Database) -> None:
     raw = (message.text or "").replace(" ", "").replace(",", "").strip()
     if not raw.isdigit():
@@ -374,7 +424,9 @@ async def msg_custom_amount(message: Message, state: FSMContext, db: Database) -
 
     await state.update_data(product_type=ProductType.STARS, stars_amount=amount, premium_months=0)
     await state.set_state(BuyFlowFSM.choosing_recipient)
-    self_username = message.from_user.username if message.from_user else None
+    uid = message.from_user.id if message.from_user else None
+    tg_un = message.from_user.username if message.from_user else None
+    self_username = await _get_preferred_self_username(db, uid, tg_un)
     await message.answer(
         f"⭐ Выбрано: <b>{amount:,} ⭐</b>\n\nКому отправить звёзды?",
         reply_markup=recipient_kb(self_username),
@@ -399,7 +451,9 @@ async def cb_recipient_self(
     db: Database,
     fragment: FragmentService,
 ) -> None:
-    username = callback.from_user.username if callback.from_user else None
+    uid = callback.from_user.id if callback.from_user else None
+    tg_un = callback.from_user.username if callback.from_user else None
+    username = await _get_preferred_self_username(db, uid, tg_un)
     if not username:
         await callback.answer("У вашего аккаунта не задан @username в Telegram.", show_alert=True)
         return
@@ -417,12 +471,12 @@ async def cb_recipient_self(
             state=state,
             db=db,
             fragment=fragment,
-            username=f"@{username}",
+            username=f"@{username.lstrip('@')}",
             edit=True,
         )
 
 
-@router.message(BuyFlowFSM.entering_recipient, F.text, ~F.text.startswith("/"))
+@router.message(BuyFlowFSM.entering_recipient, F.text, ~F.text.startswith("/"), ~F.text.in_(ALL_MENU_BUTTON_TEXTS))
 async def msg_recipient_username(
     message: Message,
     state: FSMContext,

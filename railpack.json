@@ -1,6 +1,11 @@
 {
   "$schema": "https://schema.railpack.com",
   "deploy": {
+    "aptPackages": [
+      "...",
+      "ffmpeg",
+      "nodejs"
+    ],
     "startCommand": "python main.py"
   }
 }

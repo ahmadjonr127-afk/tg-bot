@@ -17,6 +17,7 @@ from bot.env_manager import mask_secret
 from bot.keyboards.admin_kb import (
     admin_api_provider_kb,
     admin_cancel_kb,
+    admin_hub_kb,
     admin_menu_kb,
     admin_orders_kb,
     admin_quick_confirm_kb,
@@ -25,6 +26,8 @@ from bot.keyboards.admin_kb import (
     admin_wallet_kb,
     admin_wallet_version_kb,
 )
+from bot.services.media_cache import MediaCacheService
+from bot.services.movie_service import MovieService
 from bot.keyboards.user_kb import BTN_ADMIN, MENU_BUTTON_TEXTS
 from bot.services.fragment_service import (
     FragmentService,
@@ -170,15 +173,85 @@ async def _render_wallet_screen(settings: Settings, fragment: FragmentService) -
     return text, admin_wallet_kb(is_ready=True, has_wallet_address=bool(preview_addr))
 
 
+async def _render_admin_hub(
+    db: Database,
+    settings: Settings,
+    fragment: FragmentService,
+    media_cache: MediaCacheService | None,
+    movie_service: MovieService | None,
+) -> tuple[str, object]:
+    shop = await db.get_shop_settings()
+    media_cfg = await db.get_media_settings(settings.max_audio_duration)
+    movie_cfg = await db.get_movie_settings()
+    total_users = await db.get_user_count()
+    reg_users = await db.get_registered_user_count()
+    lang_stats = await db.get_language_stats()
+    lang_summary = ", ".join(f"{k}:{v}" for k, v in sorted(lang_stats.items())) or "—"
+
+    stars_state = "🟢 ВКЛ" if shop.shop_enabled else "🔴 ВЫКЛ"
+    frag_state = "✅ подключён" if fragment.is_ready else "⚙️ standby"
+    media_state = "🟢 ВКЛ" if media_cfg.media_enabled else "🔴 ВЫКЛ"
+    movie_state = "🟢 ВКЛ" if movie_cfg.movies_enabled else "🔴 ВЫКЛ"
+
+    cache_line = ""
+    if media_cache is not None:
+        cs = await media_cache.get_stats()
+        cache_line = f" (кэш: {cs.video_count} видео, {cs.audio_count} MP3)"
+
+    movie_prov = movie_service.resolve_provider(movie_cfg.movie_provider).upper() if movie_service else "IMDB"
+
+    text = (
+        f"🛠 <b>Центр управления ботом (3 админ-панели)</b>\n\n"
+        f"👥 Пользователей: <b>{total_users}</b> (зарег.: <b>{reg_users}</b>) | Языки: <code>{lang_summary}</code>\n\n"
+        f"1️⃣ <b>Звёздный торговец:</b> {stars_state} | Fragment: {frag_state} | Наценка: <b>{format_decimal(shop.markup_percent, 2)}%</b>\n"
+        f"2️⃣ <b>Музыка и Видео:</b> {media_state}{cache_line}\n"
+        f"3️⃣ <b>Поиск фильмов:</b> {movie_state} (источник: <b>{movie_prov}</b>)\n\n"
+        f"Выберите нужную админ-панель ниже 👇"
+    )
+    return text, admin_hub_kb()
+
+
 @router.message(Command("admin"))
 @router.message(F.text == BTN_ADMIN)
-async def cmd_admin(message: Message, state: FSMContext, db: Database, settings: Settings, fragment: FragmentService) -> None:
+async def cmd_admin(
+    message: Message,
+    state: FSMContext,
+    db: Database,
+    settings: Settings,
+    fragment: FragmentService,
+    media_cache: MediaCacheService | None = None,
+    movie_service: MovieService | None = None,
+) -> None:
+    await state.clear()
+    text, kb = await _render_admin_hub(db, settings, fragment, media_cache, movie_service)
+    await message.answer(text, reply_markup=kb)
+
+
+@router.message(Command("admin_stars"))
+async def cmd_admin_stars(message: Message, state: FSMContext, db: Database, settings: Settings, fragment: FragmentService) -> None:
     await state.clear()
     text, kb = await _render_admin_home(db, settings, fragment)
     await message.answer(text, reply_markup=kb)
 
 
-@router.callback_query(F.data == "admin:menu")
+@router.callback_query(F.data == "admin:hub")
+async def cb_admin_hub(
+    callback: CallbackQuery,
+    state: FSMContext,
+    db: Database,
+    settings: Settings,
+    fragment: FragmentService,
+    media_cache: MediaCacheService | None = None,
+    movie_service: MovieService | None = None,
+) -> None:
+    await state.clear()
+    text, kb = await _render_admin_hub(db, settings, fragment, media_cache, movie_service)
+    if callback.message:
+        await callback.message.edit_text(text, reply_markup=kb)
+    await callback.answer()
+
+
+@router.callback_query(F.data.in_({"admin:menu", "admin:panel:stars"}))
 async def cb_admin_menu(
     callback: CallbackQuery,
     state: FSMContext,

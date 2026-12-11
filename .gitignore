@@ -10,6 +10,7 @@ __pycache__/
 .ruff_cache/
 data/
 logs/
-.env
+temp/
+cookies/
+*.db-shm
 venv/
-__pycache__/
