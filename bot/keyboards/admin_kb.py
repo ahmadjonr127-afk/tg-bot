@@ -51,17 +51,25 @@ def admin_menu_kb(shop_settings: ShopSettings) -> InlineKeyboardMarkup:
     )
 
 
-def admin_media_kb(media_settings: MediaRuntimeSettings) -> InlineKeyboardMarkup:
+def admin_media_kb(
+    media_settings: MediaRuntimeSettings,
+    *,
+    has_youtube_cookies: bool = False,
+) -> InlineKeyboardMarkup:
     toggle_text = (
         "🟢 Модуль Музыки/Видео: ВКЛ"
         if media_settings.media_enabled
         else "🔴 Модуль Музыки/Видео: ВЫКЛ"
     )
     max_min = max(1, media_settings.max_audio_duration // 60)
+    yt_cookie_btn = "🍪 YouTube Cookies ✅" if has_youtube_cookies else "🍪 YouTube Cookies"
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text=toggle_text, callback_data="admin_media:toggle")],
-            [InlineKeyboardButton(text=f"⏱ Лимит аудио: {max_min} мин", callback_data="admin_media:duration")],
+            [
+                InlineKeyboardButton(text=f"⏱ Лимит аудио: {max_min} мин", callback_data="admin_media:duration"),
+                InlineKeyboardButton(text=yt_cookie_btn, callback_data="admin_media:yt_cookies"),
+            ],
             [
                 InlineKeyboardButton(text="🧹 Очистить temp/", callback_data="admin_media:clear_temp"),
                 InlineKeyboardButton(text="🗑 Сбросить file_id кэш", callback_data="admin_media:clear_cache"),
@@ -70,6 +78,14 @@ def admin_media_kb(media_settings: MediaRuntimeSettings) -> InlineKeyboardMarkup
             [InlineKeyboardButton(text="⬅️ Выбор админки (3 раздела)", callback_data="admin:hub")],
         ]
     )
+
+
+def admin_media_yt_cookies_kb(*, has_youtube_cookies: bool) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    if has_youtube_cookies:
+        rows.append([InlineKeyboardButton(text="🗑 Удалить YouTube Cookies", callback_data="admin_media:yt_cookies_clear")])
+    rows.append([InlineKeyboardButton(text="❌ Отмена", callback_data="admin_media:home")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def admin_media_duration_kb(current_seconds: int) -> InlineKeyboardMarkup:

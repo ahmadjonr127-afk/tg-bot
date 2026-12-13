@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import datetime
+from http.cookiejar import MozillaCookieJar
 import os
 import sqlite3
 import time
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiogram import Bot
@@ -648,6 +650,16 @@ async def test_three_admin_panels_access_toggles_and_lyrics_callback(tmp_path: P
         await dp.feed_update(bot, make_cb_update(10, admin_id, "admin_media:set_dur:300"))  # type: ignore[arg-type]
         assert downloader.max_audio_duration == 300
 
+        # Admin sets and clears YouTube cookies via /admin_media
+        await dp.feed_update(bot, make_cb_update(101, admin_id, "admin_media:yt_cookies"))  # type: ignore[arg-type]
+        sent_calls.clear()
+        raw_netscape = ".youtube.com\tTRUE\t/\tTRUE\t1893456000\tSAPISID\tabc123xyz"
+        await dp.feed_update(bot, make_msg_update(102, admin_id, raw_netscape))  # type: ignore[arg-type]
+        assert any("YouTube Cookies сохранены" in c[1].get("text", "") for c in sent_calls)
+        assert settings.resolve_cookie_file("youtube") is not None
+        await dp.feed_update(bot, make_cb_update(103, admin_id, "admin_media:yt_cookies_clear"))  # type: ignore[arg-type]
+        assert settings.resolve_cookie_file("youtube") is None
+
         # Turn Media back ON
         await dp.feed_update(bot, make_cb_update(11, admin_id, "admin_media:toggle"))  # type: ignore[arg-type]
 
@@ -677,6 +689,65 @@ async def test_three_admin_panels_access_toggles_and_lyrics_callback(tmp_path: P
             r._parent_router = None
         await media_cache.close()
         await db.close()
+
+
+def test_youtube_cookies_normalization_and_player_client_fallback(tmp_path: Path) -> None:
+    # 1. Raw Netscape cookies text (without magic header) and Cookie-Editor JSON both load cleanly in MozillaCookieJar
+    raw_rows = ".youtube.com\tTRUE\t/\tTRUE\t1893456000\tPREF\tf1=50000000"
+    cfg_raw = Settings(
+        _env_file=None,
+        bot_token="123456:ABCDEF_valid_token",
+        media_cache_db_path=tmp_path / "data" / "media.db",
+        youtube_cookies=raw_rows,
+    )
+    resolved = cfg_raw.resolve_cookie_file("youtube")
+    assert resolved is not None and resolved.is_file()
+    jar = MozillaCookieJar(str(resolved))
+    jar.load(ignore_discard=True, ignore_expires=True)
+    assert any(c.name == "PREF" and c.value == "f1=50000000" for c in jar)
+
+    # Base64 Cookie-Editor JSON support
+    json_payload = '[{"domain": ".youtube.com", "name": "SID", "value": "val99", "path": "/", "secure": true, "httpOnly": true, "expirationDate": 1893456000}]'
+    b64_str = "base64:" + base64.b64encode(json_payload.encode("utf-8")).decode("ascii")
+    cfg_b64 = Settings(
+        _env_file=None,
+        bot_token="123456:ABCDEF_valid_token",
+        media_cache_db_path=tmp_path / "data_b64" / "media.db",
+        youtube_cookies=b64_str,
+    )
+    resolved_b64 = cfg_b64.resolve_cookie_file("youtube")
+    assert resolved_b64 is not None and resolved_b64.is_file()
+    jar_b64 = MozillaCookieJar(str(resolved_b64))
+    jar_b64.load(ignore_discard=True, ignore_expires=True)
+    assert any(c.name == "SID" and c.value == "val99" for c in jar_b64)
+
+    # 2. DownloaderService enables node/deno JS runtimes and retries YouTube player_client on bot check
+    dl = DownloaderService(cfg_raw)
+    seen_opts: list[dict] = []
+
+    class FakeYoutubeDL:
+        def __init__(self, opts: dict) -> None:
+            self.opts = opts
+            seen_opts.append(opts)
+
+        def __enter__(self) -> FakeYoutubeDL:
+            return self
+
+        def __exit__(self, *args) -> bool:
+            return False
+
+        def extract_info(self, url: str, download: bool = False) -> dict:
+            if len(seen_opts) == 1:
+                raise DownloadError("ERROR: [youtube] Sign in to confirm you're not a bot. Use --cookies")
+            return {"id": "KK2hUZK57Qc", "title": "Test"}
+
+    with patch("bot.services.downloader.yt_dlp.YoutubeDL", FakeYoutubeDL):
+        info = dl._probe_audio_info_sync("https://www.youtube.com/watch?v=KK2hUZK57Qc", "youtube")
+
+    assert info["id"] == "KK2hUZK57Qc"
+    assert len(seen_opts) == 2
+    assert seen_opts[0]["js_runtimes"] == {"node": {}, "deno": {}}
+    assert seen_opts[1]["extractor_args"]["youtube"]["player_client"] == ["web_safari", "web_embedded", "mweb"]
 
 
 @pytest.mark.asyncio

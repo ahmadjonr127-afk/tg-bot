@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import logging
 import re
 import subprocess
@@ -268,6 +269,7 @@ class DownloaderService:
             "retries": 2,
             "fragment_retries": 2,
             "concurrent_fragment_downloads": 4,
+            "js_runtimes": {"node": {}, "deno": {}},
             "logger": ydl_logger,
         }
         if self._settings.effective_proxy_url:
@@ -277,6 +279,62 @@ class DownloaderService:
         if platform == "tiktok" and _HAS_IMPERSONATE and ImpersonateTarget is not None:
             opts["impersonate"] = ImpersonateTarget.from_str("chrome")
         return opts
+
+    def _extract_with_ytdlp_fallback(
+        self,
+        url: str,
+        platform: str | None,
+        build_opts: Callable[[_YtdlpCaptureLogger], dict[str, Any]],
+        *,
+        download: bool,
+        out_messages: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Run yt-dlp extraction and retry YouTube with alternate player clients on bot/rate-limit blocks."""
+        ydl_logger = _YtdlpCaptureLogger()
+        opts = build_opts(ydl_logger)
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=download)
+            if out_messages is not None:
+                out_messages.extend(ydl_logger.messages)
+            return info
+        except (DownloadError, GeoRestrictedError, UnavailableVideoError, UnsupportedError) as exc:
+            classified = classify_ytdlp_error(exc, ydl_logger.messages)
+            if platform != "youtube" or not isinstance(classified, RateLimitOrAuthError):
+                raise classified from exc
+
+            has_cookies = "cookiefile" in opts
+            logger.warning(
+                "YouTube extraction blocked (%s) for %s (cookies=%s); trying fallback clients",
+                exc,
+                url,
+                has_cookies,
+            )
+            fallback_sets: tuple[list[str], ...] = (
+                (["web_safari", "web_embedded", "mweb"],)
+                if has_cookies
+                else (["tv_simply", "web_embedded", "tv"], ["mweb", "ios", "android"])
+            )
+            for clients in fallback_sets:
+                retry_logger = _YtdlpCaptureLogger()
+                retry_opts = build_opts(retry_logger)
+                existing_args = dict(retry_opts.get("extractor_args") or {})
+                yt_args = dict(existing_args.get("youtube") or {})
+                yt_args["player_client"] = clients
+                existing_args["youtube"] = yt_args
+                retry_opts["extractor_args"] = existing_args
+                try:
+                    with yt_dlp.YoutubeDL(retry_opts) as ydl:
+                        info = ydl.extract_info(url, download=download)
+                    if info:
+                        if out_messages is not None:
+                            out_messages.extend(retry_logger.messages)
+                        logger.info("YouTube fallback clients %s succeeded for %s", clients, url)
+                        return info
+                except (DownloadError, GeoRestrictedError, UnavailableVideoError, UnsupportedError) as retry_exc:
+                    logger.debug("YouTube fallback clients %s failed for %s: %s", clients, url, retry_exc)
+                    continue
+            raise classified from exc
 
     def _build_video_format_selector(self, platform: str) -> str:
         target_mb = self._settings.yt_dlp_target_size_mb
@@ -301,23 +359,21 @@ class DownloaderService:
         )
 
     def _download_video_sync(self, url: str, platform: str, work_dir: Path) -> DownloadedVideo:
-        ydl_logger = _YtdlpCaptureLogger()
-        opts = self._base_ydl_opts(platform, ydl_logger)
-        opts.update(
-            {
-                "outtmpl": str(work_dir / "video.%(ext)s"),
-                "format": self._build_video_format_selector(platform),
-                "format_sort": ["res:1080", "vcodec:h264", "acodec:aac", "ext:mp4:m4a"],
-                "merge_output_format": "mp4",
-                "max_filesize": self._settings.max_upload_bytes,
-            }
-        )
+        def _build(ydl_logger: _YtdlpCaptureLogger) -> dict[str, Any]:
+            opts = self._base_ydl_opts(platform, ydl_logger)
+            opts.update(
+                {
+                    "outtmpl": str(work_dir / "video.%(ext)s"),
+                    "format": self._build_video_format_selector(platform),
+                    "format_sort": ["res:1080", "vcodec:h264", "acodec:aac", "ext:mp4:m4a"],
+                    "merge_output_format": "mp4",
+                    "max_filesize": self._settings.max_upload_bytes,
+                }
+            )
+            return opts
 
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-        except (DownloadError, GeoRestrictedError, UnavailableVideoError, UnsupportedError) as exc:
-            raise classify_ytdlp_error(exc, ydl_logger.messages) from exc
+        ydl_messages: list[str] = []
+        info = self._extract_with_ytdlp_fallback(url, platform, _build, download=True, out_messages=ydl_messages)
 
         if not info:
             raise UnsupportedURLError("Empty info returned by yt-dlp")
@@ -329,7 +385,7 @@ class DownloaderService:
 
         file_path = self._resolve_downloaded_file(info, work_dir, preferred_exts=(".mp4", ".mov", ".mkv", ".webm"))
         if file_path is None:
-            joined = "\n".join(ydl_logger.messages).lower()
+            joined = "\n".join(ydl_messages).lower()
             if "max-filesize" in joined or "larger than" in joined:
                 raise FileTooLargeError("File exceeded Bot API upload size limit")
             raise DownloaderError("Video file was not produced after download")
@@ -471,14 +527,12 @@ class DownloaderService:
             raise DownloadTimeoutError(f"Track search timed out for query={query!r}") from exc
 
     def _probe_audio_info_sync(self, target: str, platform: str | None) -> dict[str, Any]:
-        ydl_logger = _YtdlpCaptureLogger()
-        opts = self._base_ydl_opts(platform, ydl_logger)
-        opts.update({"skip_download": True})
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(target, download=False)
-        except (DownloadError, GeoRestrictedError, UnavailableVideoError, UnsupportedError) as exc:
-            raise classify_ytdlp_error(exc, ydl_logger.messages) from exc
+        def _build(ydl_logger: _YtdlpCaptureLogger) -> dict[str, Any]:
+            opts = self._base_ydl_opts(platform, ydl_logger)
+            opts.update({"skip_download": True})
+            return opts
+
+        info = self._extract_with_ytdlp_fallback(target, platform, _build, download=False)
 
         if not info:
             raise UnsupportedURLError("No media info returned")
@@ -556,22 +610,19 @@ class DownloaderService:
         preferred_title: str | None,
         preferred_artist: str | None,
     ) -> DownloadedAudio:
-        ydl_logger = _YtdlpCaptureLogger()
-        opts = self._base_ydl_opts(platform, ydl_logger)
-        opts.update(
-            {
-                "format": "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best",
-                "outtmpl": str(work_dir / "track.%(ext)s"),
-                "writethumbnail": True,
-                "max_filesize": self._settings.max_upload_bytes * 2,
-            }
-        )
+        def _build(ydl_logger: _YtdlpCaptureLogger) -> dict[str, Any]:
+            opts = self._base_ydl_opts(platform, ydl_logger)
+            opts.update(
+                {
+                    "format": "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best",
+                    "outtmpl": str(work_dir / "track.%(ext)s"),
+                    "writethumbnail": True,
+                    "max_filesize": self._settings.max_upload_bytes * 2,
+                }
+            )
+            return opts
 
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-        except (DownloadError, GeoRestrictedError, UnavailableVideoError, UnsupportedError) as exc:
-            raise classify_ytdlp_error(exc, ydl_logger.messages) from exc
+        info = self._extract_with_ytdlp_fallback(url, platform, _build, download=True)
 
         if not info:
             raise DownloaderError("Failed to download audio")
@@ -790,20 +841,18 @@ class DownloaderService:
         out_tmpl = str(out_dir / "source.%(ext)s")
 
         def _sync() -> Path:
-            ydl_logger = _YtdlpCaptureLogger()
-            opts = self._base_ydl_opts(platform, ydl_logger)
-            opts.update(
-                {
-                    "format": "bestaudio/best",
-                    "outtmpl": out_tmpl,
-                    "max_filesize": self._settings.max_upload_bytes,
-                }
-            )
-            try:
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    info = ydl.extract_info(url, download=True)
-            except (DownloadError, GeoRestrictedError, UnavailableVideoError, UnsupportedError) as exc:
-                raise classify_ytdlp_error(exc, ydl_logger.messages) from exc
+            def _build(ydl_logger: _YtdlpCaptureLogger) -> dict[str, Any]:
+                opts = self._base_ydl_opts(platform, ydl_logger)
+                opts.update(
+                    {
+                        "format": "bestaudio/best",
+                        "outtmpl": out_tmpl,
+                        "max_filesize": self._settings.max_upload_bytes,
+                    }
+                )
+                return opts
+
+            info = self._extract_with_ytdlp_fallback(url, platform, _build, download=True)
 
             resolved = self._resolve_downloaded_file(
                 info or {},

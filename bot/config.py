@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import base64
 import json
 import logging
+import os
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any
@@ -57,6 +59,86 @@ def parse_cookies_raw(raw: str) -> dict[str, str]:
         if k and v:
             cookies[k] = v
     return cookies
+
+
+def normalize_netscape_cookies_text(raw: str) -> str:
+    """Validate and normalize Netscape ``cookies.txt`` (or Cookie-Editor JSON / ``base64:``) text."""
+    text = raw.strip()
+    if not text:
+        raise ValueError("Пустые cookies")
+
+    if text.startswith("base64:"):
+        b64_payload = text[7:].strip()
+        try:
+            text = base64.b64decode(b64_payload, validate=True).decode("utf-8")
+        except Exception as exc:
+            raise ValueError("Не удалось декодировать base64 cookies") from exc
+        text = text.strip()
+
+    # Support Cookie-Editor JSON array export: [{"domain": ..., "name": ..., "value": ...}, ...]
+    if text.startswith("["):
+        parsed = json.loads(text)
+        if not isinstance(parsed, list):
+            raise ValueError("JSON cookies должен быть массивом объектов")
+        lines = ["# Netscape HTTP Cookie File"]
+        for item in parsed:
+            if not isinstance(item, dict):
+                continue
+            domain = str(item.get("domain") or "").strip()
+            name = str(item.get("name") or "").strip()
+            value = str(item.get("value") or "")
+            if not domain or not name:
+                continue
+            if bool(item.get("httpOnly")) and not domain.startswith("#HttpOnly_"):
+                domain_out = f"#HttpOnly_{domain}"
+            else:
+                domain_out = domain
+            flag = "TRUE" if domain.startswith(".") else "FALSE"
+            path = str(item.get("path") or "/")
+            secure = "TRUE" if bool(item.get("secure")) else "FALSE"
+            exp_raw = item.get("expirationDate", 0)
+            exp = str(int(float(exp_raw))) if isinstance(exp_raw, (int, float)) else "0"
+            lines.append(f"{domain_out}\t{flag}\t{path}\t{secure}\t{exp}\t{name}\t{value}")
+        if len(lines) <= 1:
+            raise ValueError("В JSON не найдено ни одной валидной cookie-записи")
+        return "\n".join(lines) + "\n"
+
+    normalized_lines: list[str] = []
+    cookie_rows = 0
+    has_magic = False
+    for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").splitlines():
+        line = raw_line.strip("\n")
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("# Netscape HTTP Cookie File") or stripped.startswith("# HTTP Cookie File"):
+            has_magic = True
+            normalized_lines.append(stripped)
+            continue
+        if stripped.startswith("#") and not stripped.startswith("#HttpOnly_"):
+            normalized_lines.append(stripped)
+            continue
+        parts = line.split("\t")
+        if len(parts) < 6:
+            # Handle spaces pasted instead of tabs if 7 whitespace-separated fields exist
+            ws_parts = stripped.split()
+            if len(ws_parts) == 7 and ws_parts[1] in {"TRUE", "FALSE"} and ws_parts[3] in {"TRUE", "FALSE"}:
+                parts = ws_parts
+                line = "\t".join(parts)
+            else:
+                continue
+        if len(parts) == 6:
+            line = line + "\t"
+        cookie_rows += 1
+        normalized_lines.append(line)
+
+    if cookie_rows == 0:
+        raise ValueError(
+            "Не найден формат Netscape cookies.txt (7 колонок через Tab) или JSON-массив Cookie-Editor"
+        )
+    if not has_magic:
+        normalized_lines.insert(0, "# Netscape HTTP Cookie File")
+    return "\n".join(normalized_lines) + "\n"
 
 
 class Settings(BaseSettings):
@@ -238,20 +320,66 @@ class Settings(BaseSettings):
         val = self.proxy_url.strip()
         return val or None
 
+    def cookie_file_path(self, platform: str) -> Path:
+        """Return managed cookie storage path inside persistent data directory."""
+        return self.media_cache_db_path.parent / "cookies" / f"{platform}.txt"
+
+    def save_cookie_text(self, platform: str, raw_text: str) -> Path:
+        """Normalize, persist, and activate Netscape cookies for a media platform."""
+        normalized = normalize_netscape_cookies_text(raw_text)
+        dest = self.cookie_file_path(platform)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(f".{dest.name}.tmp.{os.getpid()}")
+        tmp.write_text(normalized, encoding="utf-8")
+        os.replace(tmp, dest)
+        if platform in {"instagram", "youtube", "tiktok"}:
+            setattr(self, f"{platform}_cookies", str(dest))
+        return dest
+
+    def clear_cookie_file(self, platform: str) -> bool:
+        """Remove persisted cookies for a platform and clear runtime reference."""
+        dest = self.cookie_file_path(platform)
+        existed = dest.is_file()
+        dest.unlink(missing_ok=True)
+        if platform in {"instagram", "youtube", "tiktok"}:
+            was_set = bool(getattr(self, f"{platform}_cookies", "").strip())
+            setattr(self, f"{platform}_cookies", "")
+            return existed or was_set
+        return existed
+
     def resolve_cookie_file(self, platform: str | None) -> Path | None:
         raw_map = {
             "instagram": self.instagram_cookies,
             "youtube": self.youtube_cookies,
             "tiktok": self.tiktok_cookies,
         }
-        raw = raw_map.get(platform or "", "").strip()
-        if not raw:
+        if not platform or platform not in raw_map:
             return None
-        path = Path(raw).expanduser()
-        if not path.is_file():
-            logger.warning("Cookie file for %s not found: %s", platform, path)
-            return None
-        return path
+        raw = raw_map[platform].strip()
+        if raw:
+            try:
+                path = Path(raw).expanduser()
+                if path.is_file():
+                    return path
+            except OSError:
+                pass
+            try:
+                normalized = normalize_netscape_cookies_text(raw)
+            except ValueError:
+                logger.warning("Cookie value for %s is not a valid file or cookies text", platform)
+                return None
+            dest = self.cookie_file_path(platform)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if not dest.is_file() or dest.read_text(encoding="utf-8", errors="ignore") != normalized:
+                tmp = dest.with_name(f".{dest.name}.tmp.{os.getpid()}")
+                tmp.write_text(normalized, encoding="utf-8")
+                os.replace(tmp, dest)
+            return dest
+
+        persisted = self.cookie_file_path(platform)
+        if persisted.is_file() and persisted.stat().st_size > 0:
+            return persisted
+        return None
 
     def build_fragment_cookies(self) -> dict[str, str]:
         """Build Fragment cookies dict from JSON string/list and/or individual STEL_* env vars."""
