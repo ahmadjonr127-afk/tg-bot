@@ -781,13 +781,15 @@ async def test_cover_service_tagging_and_video_note_generation(tmp_path: Path) -
     assert out_sq.is_file()
     with Image.open(out_sq) as sq:
         assert sq.size == (480, 480)
-        # Vinyl cover places artwork in center label, colored grooves on rim, and spindle hole at dead center
+        # Full-bleed picture-disc vinyl overlays grooves & glossy sheen onto artwork plus metallic spindle hub
         center_px = sq.getpixel((240, 240))
+        collar_px = sq.getpixel((240, 232))
         label_px = sq.getpixel((240, 170))
         rim_px = sq.getpixel((240, 50))
-        assert max(center_px) < 40  # dark spindle hole
-        assert label_px[0] > 180 and label_px[0] > label_px[2]  # warm orange-red label artwork
-        assert rim_px[0] > rim_px[2]  # colored vinyl groove matching cover hue
+        assert min(center_px) > 120  # bright metallic center spindle pin
+        assert max(collar_px) < 120  # recessed dark spindle collar ring
+        assert label_px[0] > 170 and label_px[0] > label_px[2]  # warm orange-red label artwork
+        assert rim_px[0] > rim_px[2]  # full-bleed artwork extends under outer vinyl grooves
         assert sq.tobytes() != sq.rotate(-90).tobytes()
 
     fallback_sq = await cover_svc.prepare_square_cover(None, tmp_path / "fallback.jpg", size=480)
