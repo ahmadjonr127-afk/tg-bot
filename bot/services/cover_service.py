@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import colorsys
 import logging
+import math
 import re
 from io import BytesIO
 from pathlib import Path
@@ -9,7 +11,7 @@ from typing import Any
 
 import aiohttp
 from mutagen.id3 import ID3
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 from bot.services.lyrics_service import clean_song_title_for_lyrics
 
@@ -64,56 +66,236 @@ def _trim_letterbox_bars(img: Image.Image) -> Image.Image:
     return img
 
 
-def _render_fallback_disc_cover(size: int) -> Image.Image:
-    """Render a dark vinyl-style disc cover with subtle sheen and label accents so spin is visible."""
-    hi = max(64, size * 2)
-    c = hi // 2
-    img = Image.new("RGBA", (hi, hi), (16, 20, 34, 255))
-    draw = ImageDraw.Draw(img)
+def _hsv_to_rgb255(h: float, s: float, v: float) -> tuple[int, int, int]:
+    r, g, b = colorsys.hsv_to_rgb(h % 1.0, max(0.0, min(1.0, s)), max(0.0, min(1.0, v)))
+    return (int(round(r * 255)), int(round(g * 255)), int(round(b * 255)))
 
-    # Outer vinyl body and subtle groove bands
-    grooves = [
-        (0.98, (20, 25, 42, 255)),
-        (0.92, (26, 33, 56, 255)),
-        (0.84, (19, 24, 40, 255)),
-        (0.76, (28, 36, 62, 255)),
-        (0.68, (20, 25, 43, 255)),
-        (0.60, (30, 39, 68, 255)),
-        (0.52, (21, 27, 46, 255)),
-        (0.44, (33, 43, 76, 255)),
+
+def _extract_vinyl_palette(
+    cover: Image.Image,
+) -> tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]]:
+    """Extract rich primary, secondary, and outer-edge RGB colors for the colored vinyl disc."""
+    sample = cover.convert("RGB").resize((48, 48), Image.Resampling.BILINEAR)
+    num_bins = 12
+    bin_weights = [0.0] * num_bins
+    bin_h_sin = [0.0] * num_bins
+    bin_h_cos = [0.0] * num_bins
+    bin_s = [0.0] * num_bins
+    bin_v = [0.0] * num_bins
+
+    px = sample.load()
+    if px is not None:
+        for y in range(sample.height):
+            for x in range(sample.width):
+                r, g, b = px[x, y]
+                h, s, v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+                if s < 0.16 or v < 0.12 or v > 0.97:
+                    continue
+                weight = (s ** 1.2) * (0.35 + 0.65 * v)
+                idx = int(h * num_bins) % num_bins
+                angle = h * 2.0 * math.pi
+                bin_weights[idx] += weight
+                bin_h_cos[idx] += math.cos(angle) * weight
+                bin_h_sin[idx] += math.sin(angle) * weight
+                bin_s[idx] += s * weight
+                bin_v[idx] += v * weight
+
+    best_idx = max(range(num_bins), key=lambda i: bin_weights[i])
+    if bin_weights[best_idx] <= 0.5:
+        # Monochrome / very dark or white cover fallback: stylish sapphire-violet vinyl
+        primary = (64, 96, 196)
+        secondary = (138, 68, 188)
+        edge = (18, 22, 40)
+        return primary, secondary, edge
+
+    def _bin_hsv(idx: int) -> tuple[float, float, float]:
+        w = bin_weights[idx]
+        ang = math.atan2(bin_h_sin[idx], bin_h_cos[idx])
+        h = (ang / (2.0 * math.pi)) % 1.0
+        s = bin_s[idx] / w
+        v = bin_v[idx] / w
+        return h, s, v
+
+    h1, s1, v1 = _bin_hsv(best_idx)
+    primary = _hsv_to_rgb255(h1, max(0.62, min(0.88, s1 * 1.15)), max(0.54, min(0.76, v1 * 0.95 + 0.12)))
+
+    # Pick a distinct secondary bin >= 60 deg away if present; otherwise analogous hue shift
+    sec_candidates = [
+        i
+        for i in range(num_bins)
+        if min((i - best_idx) % num_bins, (best_idx - i) % num_bins) >= 2 and bin_weights[i] > 0
     ]
-    for scale, color in grooves:
-        r = int(c * scale)
-        draw.ellipse((c - r, c - r, c + r, c + r), fill=color)
+    if sec_candidates:
+        sec_idx = max(sec_candidates, key=lambda i: bin_weights[i])
+        if bin_weights[sec_idx] >= bin_weights[best_idx] * 0.18:
+            h2, s2, _ = _bin_hsv(sec_idx)
+            secondary = _hsv_to_rgb255(h2, max(0.65, min(0.92, s2 * 1.15)), 0.62)
+        else:
+            secondary = _hsv_to_rgb255(h1 + 0.11, 0.78, 0.50)
+    else:
+        secondary = _hsv_to_rgb255(h1 + 0.11, 0.78, 0.50)
 
-    # Asymmetric glossy light reflections across the grooves so clockwise rotation reads clearly
+    edge = _hsv_to_rgb255(h1, 0.55, 0.18)
+    return primary, secondary, edge
+
+
+def _compose_vinyl_record_cover(
+    label_cover: Image.Image,
+    size: int,
+    *,
+    palette_override: tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]] | None = None,
+) -> Image.Image:
+    """Render a colorful spinning vinyl record with circular cover artwork placed cleanly on top."""
+    hi = max(128, size * 2)
+    c = hi // 2
+    r_disc = c
+
+    primary_rgb, secondary_rgb, edge_rgb = (
+        palette_override if palette_override is not None else _extract_vinyl_palette(label_cover)
+    )
+    h1, s1, v1 = colorsys.rgb_to_hsv(*(ch / 255.0 for ch in primary_rgb))
+    highlight_rgb = _hsv_to_rgb255(h1, max(0.35, s1 * 0.65), min(0.95, v1 + 0.24))
+    deep_rgb = _hsv_to_rgb255(h1, min(0.95, s1 * 1.05), max(0.24, v1 * 0.48))
+
+    # 1. Marbled / two-tone colored vinyl surface clipped cleanly to the outer disc
+    vinyl_tex = Image.new("RGBA", (hi, hi), (*primary_rgb, 255))
+    tex_draw = ImageDraw.Draw(vinyl_tex)
+    tex_draw.pieslice((0, 0, hi, hi), start=-25, end=85, fill=(*secondary_rgb, 255))
+    tex_draw.pieslice((0, 0, hi, hi), start=155, end=265, fill=(*secondary_rgb, 255))
+    tex_draw.pieslice(
+        (int(hi * 0.08), int(hi * 0.08), int(hi * 0.92), int(hi * 0.92)),
+        start=50,
+        end=135,
+        fill=(*highlight_rgb, 200),
+    )
+    tex_draw.pieslice(
+        (int(hi * 0.08), int(hi * 0.08), int(hi * 0.92), int(hi * 0.92)),
+        start=230,
+        end=315,
+        fill=(*deep_rgb, 210),
+    )
+    vinyl_tex = vinyl_tex.filter(ImageFilter.GaussianBlur(radius=max(6, hi * 0.085)))
+
+    disc_mask = Image.new("L", (hi, hi), 0)
+    ImageDraw.Draw(disc_mask).ellipse((0, 0, hi - 1, hi - 1), fill=255)
+
+    canvas = Image.new("RGBA", (hi, hi), (*edge_rgb, 255))
+    canvas.paste(vinyl_tex, (0, 0), disc_mask)
+
+    # 2. Concentric vinyl grooves & track-gap bands on the colored disc
+    groove_layer = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
+    groove_draw = ImageDraw.Draw(groove_layer)
+    r_inner_vinyl = int(r_disc * 0.585)
+    r_outer_vinyl = int(r_disc * 0.965)
+    step = max(5, hi // 155)
+    for idx, r in enumerate(range(r_inner_vinyl, r_outer_vinyl, step)):
+        is_dark = idx % 2 == 0
+        color = (0, 0, 0, 48) if is_dark else (255, 255, 255, 28)
+        groove_draw.ellipse((c - r, c - r, c + r, c + r), outline=color, width=2)
+
+    for band in (0.71, 0.84):
+        rb = int(r_disc * band)
+        groove_draw.ellipse((c - rb, c - rb, c + rb, c + rb), outline=(0, 0, 0, 74), width=4)
+
+    # Dark outer vinyl lip + subtle bright bevel ring
+    groove_draw.ellipse((0, 0, hi - 1, hi - 1), outline=(10, 12, 18, 195), width=max(4, hi // 60))
+    r_bevel = int(r_disc * 0.968)
+    groove_draw.ellipse(
+        (c - r_bevel, c - r_bevel, c + r_bevel, c + r_bevel),
+        outline=(255, 255, 255, 58),
+        width=2,
+    )
+    canvas = Image.alpha_composite(canvas, groove_layer)
+
+    # 3. Glossy specular reflections across the vinyl groove band so spin reads clearly
     sheen = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
     sheen_draw = ImageDraw.Draw(sheen)
-    r_outer = int(c * 0.96)
-    outer_box = (c - r_outer, c - r_outer, c + r_outer, c + r_outer)
-    sheen_draw.pieslice(outer_box, start=28, end=62, fill=(165, 195, 255, 36))
-    sheen_draw.pieslice(outer_box, start=208, end=242, fill=(165, 195, 255, 36))
-    img = Image.alpha_composite(img, sheen)
-    draw = ImageDraw.Draw(img)
+    outer_box = (c - r_outer_vinyl, c - r_outer_vinyl, c + r_outer_vinyl, c + r_outer_vinyl)
+    sheen_draw.pieslice(outer_box, start=20, end=60, fill=(255, 255, 255, 42))
+    sheen_draw.pieslice(outer_box, start=200, end=240, fill=(255, 255, 255, 42))
+    sheen_draw.pieslice(outer_box, start=34, end=46, fill=(255, 255, 255, 52))
+    sheen_draw.pieslice(outer_box, start=214, end=226, fill=(255, 255, 255, 52))
+    sheen = sheen.filter(ImageFilter.GaussianBlur(radius=max(3, hi * 0.014)))
 
-    # Center vinyl label with asymmetric two-tone accent and marker dot
-    r_label = int(c * 0.34)
-    label_box = (c - r_label, c - r_label, c + r_label, c + r_label)
-    draw.ellipse(label_box, fill=(58, 82, 152, 255))
-    draw.pieslice(label_box, start=-40, end=140, fill=(84, 114, 198, 255))
+    ring_mask = Image.new("L", (hi, hi), 0)
+    ring_draw = ImageDraw.Draw(ring_mask)
+    ring_draw.ellipse(outer_box, fill=255)
+    ring_draw.ellipse(
+        (c - r_inner_vinyl, c - r_inner_vinyl, c + r_inner_vinyl, c + r_inner_vinyl),
+        fill=0,
+    )
+    sheen_alpha = ImageChops.multiply(sheen.getchannel("A"), ring_mask)
+    sheen.putalpha(sheen_alpha)
+    canvas = Image.alpha_composite(canvas, sheen)
 
-    marker_r = max(2, int(c * 0.028))
-    marker_dist = int(c * 0.23)
+    # 4. Drop shadow + circular cover artwork mounted cleanly on top of the vinyl
+    r_label = int(r_disc * 0.58)
+    shadow = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
+    r_shadow = r_label + max(4, hi // 70)
+    ImageDraw.Draw(shadow).ellipse(
+        (c - r_shadow, c - r_shadow, c + r_shadow, c + r_shadow),
+        fill=(0, 0, 0, 150),
+    )
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=max(4, hi * 0.012)))
+    canvas = Image.alpha_composite(canvas, shadow)
+
+    label_diam = r_label * 2
+    label_resized = label_cover.convert("RGBA").resize((label_diam, label_diam), Image.Resampling.LANCZOS)
+    label_mask = Image.new("L", (label_diam, label_diam), 0)
+    ImageDraw.Draw(label_mask).ellipse((0, 0, label_diam - 1, label_diam - 1), fill=255)
+    canvas.paste(label_resized, (c - r_label, c - r_label), label_mask)
+
+    rim_layer = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
+    rim_draw = ImageDraw.Draw(rim_layer)
+    rim_draw.ellipse(
+        (c - r_label, c - r_label, c + r_label, c + r_label),
+        outline=(255, 255, 255, 135),
+        width=3,
+    )
+    r_rim_in = r_label - 2
+    rim_draw.ellipse(
+        (c - r_rim_in, c - r_rim_in, c + r_rim_in, c + r_rim_in),
+        outline=(0, 0, 0, 90),
+        width=2,
+    )
+
+    # 5. Subtle center vinyl spindle hole
+    r_collar = max(4, int(r_disc * 0.044))
+    r_hole = max(2, int(r_disc * 0.028))
+    rim_draw.ellipse(
+        (c - r_collar, c - r_collar, c + r_collar, c + r_collar),
+        fill=(235, 240, 255, 175),
+        outline=(0, 0, 0, 95),
+        width=2,
+    )
+    rim_draw.ellipse(
+        (c - r_hole, c - r_hole, c + r_hole, c + r_hole),
+        fill=(14, 16, 24, 255),
+    )
+    canvas = Image.alpha_composite(canvas, rim_layer)
+
+    return canvas.resize((size, size), Image.Resampling.LANCZOS).convert("RGB")
+
+
+def _render_fallback_disc_cover(size: int) -> Image.Image:
+    """Render a vibrant colored vinyl disc cover with asymmetric sheen when no artwork is found."""
+    hi = max(64, size * 2)
+    c = hi // 2
+    label = Image.new("RGBA", (hi, hi), (58, 82, 152, 255))
+    draw = ImageDraw.Draw(label)
+    draw.pieslice((0, 0, hi, hi), start=-40, end=140, fill=(92, 128, 224, 255))
+    marker_r = max(4, int(c * 0.055))
+    marker_dist = int(c * 0.44)
     mx = c + int(marker_dist * 0.707)
     my = c - int(marker_dist * 0.707)
     draw.ellipse((mx - marker_r, my - marker_r, mx + marker_r, my + marker_r), fill=(235, 240, 255, 255))
-
-    # Inner ring and spindle hole
-    for scale, color in ((0.14, (235, 240, 255, 255)), (0.055, (16, 20, 34, 255))):
-        r = int(c * scale)
-        draw.ellipse((c - r, c - r, c + r, c + r), fill=color)
-
-    return img.resize((size, size), Image.Resampling.LANCZOS).convert("RGB")
+    r_ring = int(c * 0.24)
+    draw.ellipse((c - r_ring, c - r_ring, c + r_ring, c + r_ring), fill=(235, 240, 255, 230))
+    return _compose_vinyl_record_cover(
+        label.convert("RGB"),
+        size,
+        palette_override=((62, 98, 204), (146, 72, 198), (16, 20, 36)),
+    )
 
 
 def _prepare_square_cover_sync(raw_image_path: Path | None, output_path: Path, size: int) -> Path:
@@ -128,7 +310,7 @@ def _prepare_square_cover_sync(raw_image_path: Path | None, output_path: Path, s
             img = None
 
     if img is None:
-        img = _render_fallback_disc_cover(size)
+        final_img = _render_fallback_disc_cover(size)
     else:
         img = _trim_letterbox_bars(img)
         w, h = img.size
@@ -137,11 +319,10 @@ def _prepare_square_cover_sync(raw_image_path: Path | None, output_path: Path, s
         top = (h - side) // 2
         if w != h:
             img = img.crop((left, top, left + side, top + side))
-        if img.size != (size, size):
-            img = img.resize((size, size), Image.Resampling.LANCZOS)
+        final_img = _compose_vinyl_record_cover(img, size)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    img.save(output_path, format="JPEG", quality=95)
+    final_img.save(output_path, format="JPEG", quality=95)
     return output_path
 
 
