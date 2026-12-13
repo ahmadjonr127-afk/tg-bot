@@ -30,11 +30,13 @@ from bot.handlers.user import BuyFlowFSM
 from bot.i18n import ALL_MENU_BUTTON_TEXTS, LOCALES, get_locale
 from bot.keyboards.media_kb import (
     CircleCallback,
+    CircleStyleCallback,
     LyricsCallback,
     SearchCallback,
     SearchMoreCallback,
     ShazamDownloadCallback,
     VideoCallback,
+    circle_style_keyboard,
     search_results_keyboard,
     shazam_result_keyboard,
     song_actions_keyboard,
@@ -196,8 +198,16 @@ def test_all_keyboards_and_callbacks_under_64_bytes() -> None:
         assert ShazamDownloadCallback.unpack(shz_kb.inline_keyboard[0][0].callback_data).key == key
         assert LyricsCallback.unpack(shz_kb.inline_keyboard[1][0].callback_data).key == key
 
-        song_kb = song_actions_keyboard(key, loc)
+        song_kb = song_actions_keyboard(key, loc, circle_key=key)
         assert LyricsCallback.unpack(song_kb.inline_keyboard[0][0].callback_data).key == key
+        assert CircleCallback.unpack(song_kb.inline_keyboard[0][1].callback_data).key == key
+
+        style_kb = circle_style_keyboard(key, loc)
+        assert len(style_kb.inline_keyboard[0]) == 2
+        for btn in style_kb.inline_keyboard[0]:
+            assert btn.callback_data and len(btn.callback_data.encode("utf-8")) <= 64
+        assert CircleStyleCallback.unpack(style_kb.inline_keyboard[0][0].callback_data).style == "plain"
+        assert CircleStyleCallback.unpack(style_kb.inline_keyboard[0][1].callback_data).style == "vinyl"
 
         long_item = SearchResult(
             video_id="dQw4w9WgXcQ",
@@ -798,6 +808,20 @@ async def test_cover_service_tagging_and_video_note_generation(tmp_path: Path) -
         assert fb.size == (480, 480)
         assert fb.tobytes() != fb.rotate(-90).tobytes()
 
+    plain_sq = await cover_svc.prepare_square_cover(raw_cover, tmp_path / "plain.jpg", size=480, style="plain")
+    assert plain_sq.is_file()
+    with Image.open(plain_sq) as pl:
+        assert pl.size == (480, 480)
+        # Plain style renders clean artwork at center without the metallic vinyl spindle hub
+        pl_center = pl.getpixel((240, 240))
+        assert pl_center[0] > 180 and pl_center[0] > pl_center[2]
+
+    plain_fb = await cover_svc.prepare_square_cover(None, tmp_path / "plain_fb.jpg", size=480, style="plain")
+    assert plain_fb.is_file()
+    with Image.open(plain_fb) as pfb:
+        assert pfb.size == (480, 480)
+        assert pfb.tobytes() != pfb.rotate(-90).tobytes()
+
     # 2. In-process Mutagen ID3 + Pillow thumbnail tagging
     fake_mp3 = tmp_path / "song.mp3"
     fake_mp3.write_bytes(b"ID3" + b"\x00" * 64)
@@ -1053,12 +1077,36 @@ async def test_song_two_buttons_pagination_inline_mode_and_circle_flow(tmp_path:
         assert "Текст" in audio_kb[0]["text"]
         assert "кружок" in audio_kb[1]["text"]
 
-        # D. Clicking "⭕ Сделать кружок" builds cover + video note and sends SendVideoNote
+        # D. Clicking "⭕ Сделать кружок" asks user to pick between 2 styles (plain vs vinyl), then renders chosen style
         circle_cb_data = audio_kb[1]["callback_data"]
         bot.sent_calls.clear()
         cb_cir = CallbackQuery(id="cb_c", from_user=tg_user, chat_instance="ci", message=cb_msg, data=circle_cb_data).as_(bot)  # type: ignore[arg-type]
         await dp.feed_update(bot, Update(update_id=4, callback_query=cb_cir))  # type: ignore[arg-type]
-        cover_service.resolve_cover_image.assert_awaited_once()
+        cover_service.resolve_cover_image.assert_not_called()
+        downloader.create_music_video_note.assert_not_called()
+
+        style_prompt = next(c for c in bot.sent_calls if c[0] == "SendMessage" and "Выберите стиль" in c[1].get("text", ""))
+        style_btns = style_prompt[1]["reply_markup"]["inline_keyboard"][0]
+        assert len(style_btns) == 2
+        plain_cb_data = style_btns[0]["callback_data"]
+        vinyl_cb_data = style_btns[1]["callback_data"]
+
+        # D1. Pick plain spinning cover
+        bot.sent_calls.clear()
+        style_msg = Message(message_id=99, date=now, chat=chat, from_user=tg_user, text="Выберите стиль").as_(bot)  # type: ignore[arg-type]
+        cb_plain = CallbackQuery(id="cb_cp", from_user=tg_user, chat_instance="ci", message=style_msg, data=plain_cb_data).as_(bot)  # type: ignore[arg-type]
+        await dp.feed_update(bot, Update(update_id=41, callback_query=cb_plain))  # type: ignore[arg-type]
+        assert cover_service.resolve_cover_image.call_args.kwargs["style"] == "plain"
+        downloader.create_music_video_note.assert_awaited_once()
+        assert any(c[0] == "SendVideoNote" for c in bot.sent_calls)
+
+        # D2. Pick vinyl record style
+        cover_service.resolve_cover_image.reset_mock()
+        downloader.create_music_video_note.reset_mock()
+        bot.sent_calls.clear()
+        cb_vinyl = CallbackQuery(id="cb_cv", from_user=tg_user, chat_instance="ci", message=style_msg, data=vinyl_cb_data).as_(bot)  # type: ignore[arg-type]
+        await dp.feed_update(bot, Update(update_id=42, callback_query=cb_vinyl))  # type: ignore[arg-type]
+        assert cover_service.resolve_cover_image.call_args.kwargs["style"] == "vinyl"
         downloader.create_music_video_note.assert_awaited_once()
         assert any(c[0] == "SendVideoNote" for c in bot.sent_calls)
 
@@ -1098,12 +1146,12 @@ async def test_song_two_buttons_pagination_inline_mode_and_circle_flow(tmp_path:
         assert any(r["type"] == "audio" for r in ans_empty[1]["results"])
         assert ans_empty[1]["button"]["start_parameter"] == "movies"
 
-        # I. Second click on "⭕ Сделать кружок" hits cached video_note file_id without re-rendering
-        await media_cache.set_file_id("video_note", "yt:yt_1", "CACHED_VNOTE_ID", title="Без тебя 1", performer="Ken Dala", duration=45)
+        # I. Second click on vinyl style hits cached video_note file_id without re-rendering
+        await media_cache.set_file_id("video_note", "yt:yt_1:vinyl", "CACHED_VNOTE_ID", title="Без тебя 1", performer="Ken Dala", duration=45)
         cover_service.resolve_cover_image.reset_mock()
         downloader.create_music_video_note.reset_mock()
         bot.sent_calls.clear()
-        cb_cir_2 = CallbackQuery(id="cb_c2", from_user=tg_user, chat_instance="ci", message=cb_msg, data=circle_cb_data).as_(bot)  # type: ignore[arg-type]
+        cb_cir_2 = CallbackQuery(id="cb_c2", from_user=tg_user, chat_instance="ci", message=style_msg, data=vinyl_cb_data).as_(bot)  # type: ignore[arg-type]
         await dp.feed_update(bot, Update(update_id=9, callback_query=cb_cir_2))  # type: ignore[arg-type]
         cover_service.resolve_cover_image.assert_not_called()
         downloader.create_music_video_note.assert_not_called()

@@ -52,6 +52,8 @@ class LocaleBundle:
     callback_expired: str
     circle_sent_dm: str
     circle_open_bot_hint: str
+    circle_choose_style: str
+    circle_choose_style_inline: str
     video_caption: str
     audio_caption: str
     shazam_result_caption: str
@@ -68,6 +70,8 @@ class LocaleBundle:
     btn_open_shazam: str
     btn_lyrics: str
     btn_make_circle: str
+    btn_circle_plain: str
+    btn_circle_vinyl: str
     btn_search_lyrics_bottom: str
     btn_more_tracks: str
     btn_prev_page: str
@@ -200,6 +204,12 @@ RU = LocaleBundle(
     callback_expired="⚠️ Результат устарел, отправьте запрос заново.",
     circle_sent_dm="⭕ Кружок отправлен вам в личные сообщения с ботом!",
     circle_open_bot_hint="⚠️ Сначала нажмите /start в личке с ботом, чтобы получать файлы и кружки.",
+    circle_choose_style=(
+        "⭕ <b>Выберите стиль кружка:</b>\n\n"
+        "• <b>🖼️ Просто обложка</b> — крутящаяся обложка трека\n"
+        "• <b>💿 Виниловая пластинка</b> — эффект винила с бороздками и бликом"
+    ),
+    circle_choose_style_inline="⭕ Выберите стиль кружка кнопками под сообщением!",
     video_caption="🎬 <b>{title}</b>",
     audio_caption="🎧 <b>{artist} — {title}</b>",
     shazam_result_caption="🎵 <b>{title}</b>\n👤 <b>Исполнитель:</b> {artist}{album_line}",
@@ -214,6 +224,8 @@ RU = LocaleBundle(
     btn_open_shazam="🔗 Открыть в Shazam",
     btn_lyrics="📝 Текст песни",
     btn_make_circle="⭕ Сделать кружок",
+    btn_circle_plain="🖼️ Просто обложка",
+    btn_circle_vinyl="💿 Виниловая пластинка",
     btn_search_lyrics_bottom="📝 Найти текст песни",
     btn_more_tracks="➕ Больше треков",
     btn_prev_page="⬅️ Назад",
@@ -348,6 +360,12 @@ UZ = LocaleBundle(
     callback_expired="⚠️ Natija eskirgan, so'rovni qayta yuboring.",
     circle_sent_dm="⭕ Doira video bot bilan shaxsiy chatga yuborildi!",
     circle_open_bot_hint="⚠️ Fayllarni olish uchun avval botda /start bosing.",
+    circle_choose_style=(
+        "⭕ <b>Doira video uslubini tanlang:</b>\n\n"
+        "• <b>🖼️ Oddiy muqova</b> — aylanuvchi trek muqovasi\n"
+        "• <b>💿 Vinil plastinka</b> — vinil chiziqlari va yaltiroq effekt"
+    ),
+    circle_choose_style_inline="⭕ Pastdagi tugmalardan doira video uslubini tanlang!",
     video_caption="🎬 <b>{title}</b>",
     audio_caption="🎧 <b>{artist} — {title}</b>",
     shazam_result_caption="🎵 <b>{title}</b>\n👤 <b>Ijrochi:</b> {artist}{album_line}",
@@ -362,6 +380,8 @@ UZ = LocaleBundle(
     btn_open_shazam="🔗 Shazam'da ochish",
     btn_lyrics="📝 Qo'shiq matni",
     btn_make_circle="⭕ Doira video",
+    btn_circle_plain="🖼️ Oddiy muqova",
+    btn_circle_vinyl="💿 Vinil plastinka",
     btn_search_lyrics_bottom="📝 Qo'shiq matnini topish",
     btn_more_tracks="➕ Ko'proq treklar",
     btn_prev_page="⬅️ Orqaga",
@@ -496,6 +516,12 @@ EN = LocaleBundle(
     callback_expired="⚠️ Result expired, please send your request again.",
     circle_sent_dm="⭕ Video note sent to your direct chat with the bot!",
     circle_open_bot_hint="⚠️ Start the bot in DM (/start) first to receive audio or video notes.",
+    circle_choose_style=(
+        "⭕ <b>Choose video note style:</b>\n\n"
+        "• <b>🖼️ Spinning cover</b> — rotating album artwork\n"
+        "• <b>💿 Vinyl record</b> — picture-disc vinyl grooves &amp; gloss"
+    ),
+    circle_choose_style_inline="⭕ Choose the video note style using the buttons below!",
     video_caption="🎬 <b>{title}</b>",
     audio_caption="🎧 <b>{artist} — {title}</b>",
     shazam_result_caption="🎵 <b>{title}</b>\n👤 <b>Artist:</b> {artist}{album_line}",
@@ -510,6 +536,8 @@ EN = LocaleBundle(
     btn_open_shazam="🔗 Open in Shazam",
     btn_lyrics="📝 Lyrics",
     btn_make_circle="⭕ Video Note",
+    btn_circle_plain="🖼️ Spinning cover",
+    btn_circle_vinyl="💿 Vinyl record",
     btn_search_lyrics_bottom="📝 Find Lyrics",
     btn_more_tracks="➕ More Tracks",
     btn_prev_page="⬅️ Back",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import suppress
 import html
 import logging
 import time
@@ -28,11 +29,13 @@ from bot.handlers.music_search import MAX_SEARCH_RESULTS, SEARCH_PAGE_SIZE, buil
 from bot.i18n import LocaleBundle, get_locale
 from bot.keyboards.media_kb import (
     CircleCallback,
+    CircleStyleCallback,
     LyricsCallback,
     SearchCallback,
     SearchMoreCallback,
     ShazamDownloadCallback,
     VideoCallback,
+    circle_style_keyboard,
 )
 from bot.media_utils import make_temp_dir, safe_remove
 from bot.services.cover_service import CoverArtService
@@ -549,17 +552,16 @@ async def cb_search_more_tracks(
 
 
 @router.callback_query(CircleCallback.filter())
-async def cb_make_video_note(
+async def cb_choose_circle_style(
     callback: CallbackQuery,
     callback_data: CircleCallback,
     bot: Bot,
     settings: Settings,
     db: Database,
     downloader: DownloaderService,
-    cover_service: CoverArtService,
     media_cache: MediaCacheService,
 ) -> None:
-    """Create and send a round Telegram video note (кружок) with song audio & cover artwork."""
+    """Ask the user whether to render a plain spinning cover or a vinyl-styled circle."""
     user_id = callback.from_user.id if callback.from_user else 0
     loc = await _get_loc(db, settings, user_id)
     enabled, _ = await check_media_module_enabled(db, settings, downloader, user_id)
@@ -578,6 +580,62 @@ async def cb_make_video_note(
         await callback.answer(loc.callback_expired, show_alert=True)
         return
 
+    style_key = callback_data.key
+    if target_msg is not None and target_msg.audio:
+        enriched = dict(payload)
+        enriched["tg_audio_file_id"] = target_msg.audio.file_id
+        enriched["tg_audio_size"] = target_msg.audio.file_size
+        style_key = await media_cache.save_callback_payload(enriched)
+
+    if target_msg is not None:
+        await callback.answer()
+        await target_msg.answer(
+            loc.circle_choose_style,
+            reply_markup=circle_style_keyboard(style_key, loc),
+        )
+        return
+
+    try:
+        await bot.edit_message_reply_markup(
+            inline_message_id=callback.inline_message_id,
+            reply_markup=circle_style_keyboard(style_key, loc),
+        )
+    except TelegramBadRequest:
+        pass
+    await callback.answer(loc.circle_choose_style_inline)
+
+
+@router.callback_query(CircleStyleCallback.filter())
+async def cb_make_video_note(
+    callback: CallbackQuery,
+    callback_data: CircleStyleCallback,
+    bot: Bot,
+    settings: Settings,
+    db: Database,
+    downloader: DownloaderService,
+    cover_service: CoverArtService,
+    media_cache: MediaCacheService,
+) -> None:
+    """Create and send a round Telegram video note (кружок) in the selected visual style."""
+    user_id = callback.from_user.id if callback.from_user else 0
+    loc = await _get_loc(db, settings, user_id)
+    enabled, _ = await check_media_module_enabled(db, settings, downloader, user_id)
+    if not enabled:
+        await callback.answer(loc.media_disabled, show_alert=True)
+        return
+
+    payload = await media_cache.get_callback_payload(callback_data.key)
+    if payload is None:
+        await callback.answer(loc.callback_expired, show_alert=True)
+        return
+
+    target_msg = callback.message if isinstance(callback.message, Message) else None
+    is_inline = target_msg is None and bool(callback.inline_message_id)
+    if target_msg is None and not is_inline:
+        await callback.answer(loc.callback_expired, show_alert=True)
+        return
+
+    style = "plain" if callback_data.style == "plain" else "vinyl"
     artist = str(payload.get("artist") or "Unknown Artist")
     title = str(payload.get("title") or "Track")
     video_id = str(payload.get("video_id") or "")
@@ -587,11 +645,12 @@ async def cb_make_video_note(
     platform = str(payload.get("platform") or "youtube")
     explicit_cover_url = payload.get("cover_url")
 
-    note_cache_key = (
+    base_note_key = (
         f"yt:{video_id}"
         if video_id
         else (f"{cache_kind}:{cache_key}" if cache_key else f"trk:{artist.lower()}:{title.lower()}")
     )
+    note_cache_key = f"{base_note_key}:{style}"
 
     cached_note = await media_cache.get_file_id("video_note", note_cache_key)
     if cached_note is not None:
@@ -599,6 +658,7 @@ async def cb_make_video_note(
             if target_msg is not None:
                 await callback.answer()
                 await target_msg.answer_video_note(video_note=cached_note.file_id)
+                await safe_delete_message(target_msg)
                 return
             await bot.send_video_note(chat_id=user_id, video_note=cached_note.file_id)
             await callback.answer(loc.circle_sent_dm, show_alert=True)
@@ -609,11 +669,15 @@ async def cb_make_video_note(
         except TelegramBadRequest:
             await media_cache.delete_file_id("video_note", note_cache_key)
 
+    status_msg: Message | None = None
     if is_inline:
         await callback.answer(loc.status_making_circle)
     else:
         await callback.answer()
-    status_msg = await target_msg.answer(loc.status_making_circle) if target_msg is not None else None
+        if target_msg is not None:
+            status_msg = target_msg
+            with suppress(TelegramBadRequest, Exception):
+                await target_msg.edit_text(loc.status_making_circle)
     work_dir = make_temp_dir(settings.temp_dir, prefix="cir_")
     video_note: DownloadedVideoNote | None = None
     raw_audio_dir = None
@@ -626,12 +690,12 @@ async def cb_make_video_note(
             pass
 
         audio_path = None
-        tg_audio_file_id: str | None = None
-        tg_audio_size: int | None = None
-        if target_msg is not None and target_msg.audio:
+        tg_audio_file_id: str | None = payload.get("tg_audio_file_id")
+        tg_audio_size: int | None = payload.get("tg_audio_size")
+        if not tg_audio_file_id and target_msg is not None and target_msg.audio:
             tg_audio_file_id = target_msg.audio.file_id
             tg_audio_size = target_msg.audio.file_size
-        elif cache_key:
+        elif not tg_audio_file_id and cache_key:
             cached_audio = await media_cache.get_file_id(cache_kind, cache_key)
             if cached_audio is not None:
                 tg_audio_file_id = cached_audio.file_id
@@ -662,6 +726,7 @@ async def cb_make_video_note(
             video_id=video_id or None,
             audio_path=audio_path,
             size=480,
+            style=style,
         )
         video_note = await downloader.create_music_video_note(
             audio_path,

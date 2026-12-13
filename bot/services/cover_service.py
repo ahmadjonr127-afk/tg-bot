@@ -258,7 +258,24 @@ def _render_fallback_disc_cover(size: int) -> Image.Image:
     return _compose_vinyl_record_cover(base.convert("RGB"), size)
 
 
-def _prepare_square_cover_sync(raw_image_path: Path | None, output_path: Path, size: int) -> Path:
+def _render_fallback_plain_cover(size: int) -> Image.Image:
+    """Render a smooth asymmetric gradient cover without vinyl grooves for plain spinning circles."""
+    hi = max(64, size * 2)
+    base = Image.new("RGBA", (hi, hi), (28, 36, 68, 255))
+    draw = ImageDraw.Draw(base)
+    draw.pieslice((0, 0, hi, hi), start=-35, end=145, fill=(72, 104, 198, 255))
+    draw.pieslice((0, 0, hi, hi), start=145, end=260, fill=(118, 68, 178, 255))
+    base = base.filter(ImageFilter.GaussianBlur(radius=max(8, hi * 0.08)))
+    return base.resize((size, size), Image.Resampling.LANCZOS).convert("RGB")
+
+
+def _prepare_square_cover_sync(
+    raw_image_path: Path | None,
+    output_path: Path,
+    size: int,
+    *,
+    style: str = "vinyl",
+) -> Path:
     img: Image.Image | None = None
     if raw_image_path is not None and raw_image_path.is_file():
         try:
@@ -269,8 +286,9 @@ def _prepare_square_cover_sync(raw_image_path: Path | None, output_path: Path, s
             logger.debug("Could not open cover image %s: %s", raw_image_path, exc)
             img = None
 
+    use_vinyl = style != "plain"
     if img is None:
-        final_img = _render_fallback_disc_cover(size)
+        final_img = _render_fallback_disc_cover(size) if use_vinyl else _render_fallback_plain_cover(size)
     else:
         img = _trim_letterbox_bars(img)
         w, h = img.size
@@ -279,7 +297,12 @@ def _prepare_square_cover_sync(raw_image_path: Path | None, output_path: Path, s
         top = (h - side) // 2
         if w != h:
             img = img.crop((left, top, left + side, top + side))
-        final_img = _compose_vinyl_record_cover(img, size)
+        if use_vinyl:
+            final_img = _compose_vinyl_record_cover(img, size)
+        elif img.size != (size, size):
+            final_img = img.resize((size, size), Image.Resampling.LANCZOS)
+        else:
+            final_img = img
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     final_img.save(output_path, format="JPEG", quality=95)
@@ -435,10 +458,12 @@ class CoverArtService:
         video_id: str | None = None,
         audio_path: Path | None = None,
         size: int = 480,
+        style: str = "vinyl",
     ) -> Path:
         """Find the best available artwork for the track and return a prepared square JPEG."""
         raw_dest = work_dir / "cover_raw.jpg"
-        square_dest = work_dir / f"cover_{size}.jpg"
+        safe_style = "plain" if style == "plain" else "vinyl"
+        square_dest = work_dir / f"cover_{safe_style}_{size}.jpg"
         clean_artist = "" if artist.strip().lower() in {"unknown artist", "unknown", ""} else artist.strip()
         clean_title = clean_song_title_for_lyrics(title)
 
@@ -477,8 +502,28 @@ class CoverArtService:
                     if found_raw is not None:
                         break
 
-        return await asyncio.to_thread(_prepare_square_cover_sync, found_raw, square_dest, size)
+        return await asyncio.to_thread(
+            _prepare_square_cover_sync,
+            found_raw,
+            square_dest,
+            size,
+            style=safe_style,
+        )
 
-    async def prepare_square_cover(self, raw_image_path: Path | None, output_path: Path, size: int = 480) -> Path:
-        """Crop and resize any image to a crisp square JPEG (or render a fallback disc cover)."""
-        return await asyncio.to_thread(_prepare_square_cover_sync, raw_image_path, output_path, size)
+    async def prepare_square_cover(
+        self,
+        raw_image_path: Path | None,
+        output_path: Path,
+        size: int = 480,
+        *,
+        style: str = "vinyl",
+    ) -> Path:
+        """Crop and resize any image to a square JPEG in either 'plain' or 'vinyl' style."""
+        safe_style = "plain" if style == "plain" else "vinyl"
+        return await asyncio.to_thread(
+            _prepare_square_cover_sync,
+            raw_image_path,
+            output_path,
+            size,
+            style=safe_style,
+        )

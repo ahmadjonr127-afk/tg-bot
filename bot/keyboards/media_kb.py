@@ -33,8 +33,15 @@ class LyricsCallback(CallbackData, prefix="lyr"):
 
 
 class CircleCallback(CallbackData, prefix="cir"):
-    """Callback payload reference for rendering a round music video note (<= 14 bytes)."""
+    """Callback payload reference for opening circle style selection (<= 14 bytes)."""
 
+    key: str
+
+
+class CircleStyleCallback(CallbackData, prefix="crs"):
+    """Callback payload for rendering a video note in chosen style ('plain' | 'vinyl')."""
+
+    style: str
     key: str
 
 
@@ -111,6 +118,24 @@ def song_actions_keyboard(
             )
         )
     return InlineKeyboardMarkup(inline_keyboard=[row])
+
+
+def circle_style_keyboard(circle_key: str, loc: LocaleBundle) -> InlineKeyboardMarkup:
+    """Build the 2-button keyboard letting the user pick plain spinning cover vs vinyl record."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=loc.btn_circle_plain,
+                    callback_data=CircleStyleCallback(style="plain", key=circle_key).pack(),
+                ),
+                InlineKeyboardButton(
+                    text=loc.btn_circle_vinyl,
+                    callback_data=CircleStyleCallback(style="vinyl", key=circle_key).pack(),
+                ),
+            ]
+        ]
+    )
 
 
 def media_hub_inline_kb(loc: LocaleBundle) -> InlineKeyboardMarkup:

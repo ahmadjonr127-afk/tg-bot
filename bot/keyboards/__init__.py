@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from bot.keyboards.media_kb import (
     CircleCallback,
+    CircleStyleCallback,
     LyricsCallback,
     SearchCallback,
     SearchMoreCallback,
     ShazamDownloadCallback,
     VideoCallback,
+    circle_style_keyboard,
     inline_track_keyboard,
     media_hub_inline_kb,
     search_results_keyboard,
@@ -26,6 +28,7 @@ from bot.keyboards.movie_kb import (
 
 __all__ = [
     "CircleCallback",
+    "CircleStyleCallback",
     "LyricsCallback",
     "MovieMoreCallback",
     "MovieSelectCallback",
@@ -34,6 +37,7 @@ __all__ = [
     "SearchMoreCallback",
     "ShazamDownloadCallback",
     "VideoCallback",
+    "circle_style_keyboard",
     "inline_movie_preview_keyboard",
     "inline_track_keyboard",
     "media_hub_inline_kb",
