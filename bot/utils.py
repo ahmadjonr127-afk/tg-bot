@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 import qrcode
 from aiogram.types import BufferedInputFile
 from pyfragment.constants.chain import GRAM_DECIMALS, USDT_DECIMALS, USDT_GRAM_MASTER_ADDRESS
+from qrcode.image.pil import PilImage
 
 from bot.database import Order, OrderStatus, ProductType
 
@@ -65,7 +66,7 @@ def make_qr_png(payload: str, filename: str = "payment_qr.png") -> BufferedInput
     )
     qr.add_data(payload)
     qr.make(fit=True)
-    img = qr.make_image(fill_color="black", back_color="white")
+    img = qr.make_image(image_factory=PilImage, fill_color="black", back_color="white")
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return BufferedInputFile(buf.getvalue(), filename=filename)
