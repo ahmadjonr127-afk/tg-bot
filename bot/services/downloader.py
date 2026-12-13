@@ -881,8 +881,9 @@ class DownloaderService:
         max_duration: int = 59,
         size: int = 480,
         start_seconds: int = 0,
+        rotation_seconds: float = 15.0,
     ) -> DownloadedVideoNote:
-        """Render a square H.264/AAC MP4 video note combining a song cover image and audio."""
+        """Render a square H.264/AAC MP4 video note combining a rotating vinyl-style cover and audio."""
         work_dir = make_temp_dir(self._settings.temp_dir, prefix="vnote_")
         out_mp4 = work_dir / "video_note.mp4"
         try:
@@ -895,6 +896,18 @@ class DownloaderService:
             else:
                 clip_dur = max_duration
                 is_truncated = True
+
+            vf_filters = [
+                f"scale={size}:{size}:force_original_aspect_ratio=increase",
+                f"crop={size}:{size}",
+                "setsar=1",
+            ]
+            is_rotating = rotation_seconds > 0
+            if is_rotating:
+                # Positive angle in ffmpeg's rotate filter spins clockwise (vinyl platter feel).
+                vf_filters.append(
+                    f"rotate=2*PI*t/{rotation_seconds:g}:ow={size}:oh={size}:fillcolor=black"
+                )
 
             cmd = [
                 "ffmpeg",
@@ -919,11 +932,13 @@ class DownloaderService:
                 "-map",
                 "1:a:0",
                 "-vf",
-                f"scale={size}:{size}:force_original_aspect_ratio=increase,crop={size}:{size},setsar=1",
+                ",".join(vf_filters),
                 "-c:v",
                 "libx264",
-                "-tune",
-                "stillimage",
+            ]
+            if not is_rotating:
+                cmd.extend(["-tune", "stillimage"])
+            cmd.extend([
                 "-preset",
                 "veryfast",
                 "-crf",
@@ -942,7 +957,7 @@ class DownloaderService:
                 "44100",
                 "-ac",
                 "2",
-            ]
+            ])
             if is_truncated and clip_dur >= 4:
                 fade_start = max(0.0, float(clip_dur) - 1.2)
                 cmd.extend(["-af", f"afade=t=out:st={fade_start:.2f}:d=1.2"])

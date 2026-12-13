@@ -65,24 +65,55 @@ def _trim_letterbox_bars(img: Image.Image) -> Image.Image:
 
 
 def _render_fallback_disc_cover(size: int) -> Image.Image:
-    """Render a clean dark radial vinyl-style cover when no artwork is found."""
-    img = Image.new("RGB", (size, size), (16, 20, 34))
+    """Render a dark vinyl-style disc cover with subtle sheen and label accents so spin is visible."""
+    hi = max(64, size * 2)
+    c = hi // 2
+    img = Image.new("RGBA", (hi, hi), (16, 20, 34, 255))
     draw = ImageDraw.Draw(img)
 
-    center = size // 2
-    palette = [
-        (0.96, (22, 28, 48)),
-        (0.84, (28, 36, 62)),
-        (0.72, (20, 25, 44)),
-        (0.58, (35, 46, 82)),
-        (0.32, (64, 88, 158)),
-        (0.14, (235, 240, 255)),
-        (0.05, (20, 24, 38)),
+    # Outer vinyl body and subtle groove bands
+    grooves = [
+        (0.98, (20, 25, 42, 255)),
+        (0.92, (26, 33, 56, 255)),
+        (0.84, (19, 24, 40, 255)),
+        (0.76, (28, 36, 62, 255)),
+        (0.68, (20, 25, 43, 255)),
+        (0.60, (30, 39, 68, 255)),
+        (0.52, (21, 27, 46, 255)),
+        (0.44, (33, 43, 76, 255)),
     ]
-    for scale, color in palette:
-        r = int(center * scale)
-        draw.ellipse((center - r, center - r, center + r, center + r), fill=color)
-    return img
+    for scale, color in grooves:
+        r = int(c * scale)
+        draw.ellipse((c - r, c - r, c + r, c + r), fill=color)
+
+    # Asymmetric glossy light reflections across the grooves so clockwise rotation reads clearly
+    sheen = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
+    sheen_draw = ImageDraw.Draw(sheen)
+    r_outer = int(c * 0.96)
+    outer_box = (c - r_outer, c - r_outer, c + r_outer, c + r_outer)
+    sheen_draw.pieslice(outer_box, start=28, end=62, fill=(165, 195, 255, 36))
+    sheen_draw.pieslice(outer_box, start=208, end=242, fill=(165, 195, 255, 36))
+    img = Image.alpha_composite(img, sheen)
+    draw = ImageDraw.Draw(img)
+
+    # Center vinyl label with asymmetric two-tone accent and marker dot
+    r_label = int(c * 0.34)
+    label_box = (c - r_label, c - r_label, c + r_label, c + r_label)
+    draw.ellipse(label_box, fill=(58, 82, 152, 255))
+    draw.pieslice(label_box, start=-40, end=140, fill=(84, 114, 198, 255))
+
+    marker_r = max(2, int(c * 0.028))
+    marker_dist = int(c * 0.23)
+    mx = c + int(marker_dist * 0.707)
+    my = c - int(marker_dist * 0.707)
+    draw.ellipse((mx - marker_r, my - marker_r, mx + marker_r, my + marker_r), fill=(235, 240, 255, 255))
+
+    # Inner ring and spindle hole
+    for scale, color in ((0.14, (235, 240, 255, 255)), (0.055, (16, 20, 34, 255))):
+        r = int(c * scale)
+        draw.ellipse((c - r, c - r, c + r, c + r), fill=color)
+
+    return img.resize((size, size), Image.Resampling.LANCZOS).convert("RGB")
 
 
 def _prepare_square_cover_sync(raw_image_path: Path | None, output_path: Path, size: int) -> Path:

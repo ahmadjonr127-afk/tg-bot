@@ -702,6 +702,7 @@ async def test_cover_service_tagging_and_video_note_generation(tmp_path: Path) -
     assert fallback_sq.is_file()
     with Image.open(fallback_sq) as fb:
         assert fb.size == (480, 480)
+        assert fb.tobytes() != fb.rotate(-90).tobytes()
 
     # 2. In-process Mutagen ID3 + Pillow thumbnail tagging
     fake_mp3 = tmp_path / "song.mp3"
@@ -717,10 +718,10 @@ async def test_cover_service_tagging_and_video_note_generation(tmp_path: Path) -
     with Image.open(tg_thumb) as th:
         assert max(th.size) <= 320
 
-    # 3. Video note ffmpeg builder respects 59s cap and fade-out
+    # 3. Video note ffmpeg builder respects 59s cap, fade-out, and slow clockwise vinyl rotation
     cfg = Settings(_env_file=None, bot_token="123456:ABCDEF_valid_token", temp_dir=tmp_path / "temp")
     dl = DownloaderService(cfg)
-    dl.get_media_duration = AsyncMock(side_effect=[180.0, 59.0])  # type: ignore[method-assign]
+    dl.get_media_duration = AsyncMock(side_effect=[180.0, 59.0, 180.0, 59.0])  # type: ignore[method-assign]
 
     captured_cmds: list[list[str]] = []
 
@@ -738,10 +739,24 @@ async def test_cover_service_tagging_and_video_note_generation(tmp_path: Path) -
         assert len(captured_cmds) == 1
         joined = " ".join(captured_cmds[0])
         assert "scale=480:480" in joined
+        assert "rotate=2*PI*t/15:ow=480:oh=480:fillcolor=black" in joined
+        assert "-tune stillimage" not in joined
         assert "afade=t=out" in joined
     finally:
         if vnote.work_dir.exists():
             clear_directory(vnote.work_dir)
+
+    static_vnote = await dl.create_music_video_note(
+        fake_mp3, out_sq, max_duration=59, size=480, rotation_seconds=0
+    )
+    try:
+        assert len(captured_cmds) == 2
+        static_joined = " ".join(captured_cmds[1])
+        assert "rotate=" not in static_joined
+        assert "-tune stillimage" in static_joined
+    finally:
+        if static_vnote.work_dir.exists():
+            clear_directory(static_vnote.work_dir)
 
 
 @pytest.mark.asyncio
