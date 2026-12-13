@@ -182,7 +182,7 @@ async def deliver_search_track_to_chat(
         await show_error_on_status(
             status_msg,
             target,
-            format_downloader_error(exc, settings, loc, max_audio_duration_override=max_dur),
+            format_downloader_error(exc, settings, loc, max_audio_duration_override=max_dur, user_id=user_id),
         )
     except Exception as exc:
         if is_telegram_too_large_error(exc):
@@ -253,7 +253,7 @@ async def cb_recognize_from_video(
         )
     except DownloaderError as exc:
         logger.warning("Video audio fallback failed user_id=%s url=%s err=%s", user_id, url, exc)
-        await show_error_on_status(status_msg, target, format_downloader_error(exc, settings, loc))
+        await show_error_on_status(status_msg, target, format_downloader_error(exc, settings, loc, user_id=user_id))
     except RecognitionError as exc:
         logger.warning("Shazam recognition failed user_id=%s: %s", user_id, exc)
         await show_error_on_status(status_msg, target, loc.error_recognition_failed)
@@ -329,7 +329,7 @@ async def cb_download_audio_from_video(
         )
     except DownloaderError as exc:
         logger.warning("Extract audio failed user_id=%s url=%s err=%s", user_id, url, exc)
-        await show_error_on_status(status_msg, target, format_downloader_error(exc, settings, loc))
+        await show_error_on_status(status_msg, target, format_downloader_error(exc, settings, loc, user_id=user_id))
     except Exception as exc:
         if is_telegram_too_large_error(exc):
             upload_mb = settings.max_upload_bytes // (1024 * 1024)
@@ -487,7 +487,7 @@ async def cb_download_search_track(
     except DownloaderError as exc:
         await bot.edit_message_text(
             inline_message_id=callback.inline_message_id,
-            text=format_downloader_error(exc, settings, loc, max_audio_duration_override=max_dur),
+            text=format_downloader_error(exc, settings, loc, max_audio_duration_override=max_dur, user_id=user_id),
         )
     except Exception:
         logger.exception("Unexpected error in inline search track callback user_id=%s", user_id)
@@ -816,7 +816,7 @@ async def cb_download_shazam_track(
         await show_error_on_status(
             status_msg,
             target,
-            format_downloader_error(exc, settings, loc, max_audio_duration_override=max_dur),
+            format_downloader_error(exc, settings, loc, max_audio_duration_override=max_dur, user_id=user_id),
         )
     except Exception as exc:
         if is_telegram_too_large_error(exc):

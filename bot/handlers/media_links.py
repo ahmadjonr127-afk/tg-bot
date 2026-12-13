@@ -195,7 +195,7 @@ async def handle_video_link(
 
     except DownloaderError as exc:
         logger.warning("Video download failed user_id=%s url=%s err=%s", user_id, parsed.normalized_url, exc)
-        await show_error_on_status(status_msg, message, format_downloader_error(exc, settings, loc))
+        await show_error_on_status(status_msg, message, format_downloader_error(exc, settings, loc, user_id=user_id))
     except Exception as exc:
         if is_telegram_too_large_error(exc):
             upload_mb = settings.max_upload_bytes // (1024 * 1024)

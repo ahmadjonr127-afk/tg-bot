@@ -23,7 +23,7 @@ from yt_dlp.utils import DownloadError, GeoRestrictedError, UnavailableVideoErro
 
 from bot.config import LOCAL_API_MAX_BYTES, STANDARD_MAX_GETFILE_BYTES, STANDARD_MAX_UPLOAD_BYTES, Settings
 from bot.database import Database
-from bot.handlers.media_common import recognize_media_with_fallback, split_lyrics_chunks
+from bot.handlers.media_common import format_downloader_error, recognize_media_with_fallback, split_lyrics_chunks
 from bot.handlers.movies import MoviesFSM
 from bot.handlers.profile import RegisterFSM
 from bot.handlers.user import BuyFlowFSM
@@ -739,15 +739,28 @@ def test_youtube_cookies_normalization_and_player_client_fallback(tmp_path: Path
         def extract_info(self, url: str, download: bool = False) -> dict:
             if len(seen_opts) == 1:
                 raise DownloadError("ERROR: [youtube] Sign in to confirm you're not a bot. Use --cookies")
+            if len(seen_opts) <= 3:
+                raise DownloadError("ERROR: [youtube] HTTP Error 403: Forbidden")
             return {"id": "KK2hUZK57Qc", "title": "Test"}
 
     with patch("bot.services.downloader.yt_dlp.YoutubeDL", FakeYoutubeDL):
         info = dl._probe_audio_info_sync("https://www.youtube.com/watch?v=KK2hUZK57Qc", "youtube")
 
     assert info["id"] == "KK2hUZK57Qc"
-    assert len(seen_opts) == 2
+    assert len(seen_opts) == 4
     assert seen_opts[0]["js_runtimes"] == {"node": {}, "deno": {}}
-    assert seen_opts[1]["extractor_args"]["youtube"]["player_client"] == ["web_safari", "web_embedded", "mweb"]
+    assert seen_opts[1]["extractor_args"]["youtube"]["player_client"] == ["tv_samsung", "tv", "web_safari"]
+    assert "cookiefile" in seen_opts[1]
+    assert seen_opts[3]["extractor_args"]["youtube"]["player_client"] == ["tv_simply", "tv_samsung", "visionos"]
+    assert "cookiefile" not in seen_opts[3]
+
+    # 3. Admin diagnostic detail is shown to admins only, never to regular users
+    cfg_adm = Settings(_env_file=None, bot_token="123456:ABCDEF_valid_token", admin_ids=[9001])
+    loc_ru = get_locale("ru")
+    err = DownloaderError("Binary not found in PATH: ffmpeg")
+    assert "ffmpeg" not in format_downloader_error(err, cfg_adm, loc_ru, user_id=555)
+    admin_msg = format_downloader_error(err, cfg_adm, loc_ru, user_id=9001)
+    assert "[DownloaderError]" in admin_msg and "ffmpeg" in admin_msg
 
 
 @pytest.mark.asyncio

@@ -289,7 +289,7 @@ class DownloaderService:
         download: bool,
         out_messages: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Run yt-dlp extraction and retry YouTube with alternate player clients on bot/rate-limit blocks."""
+        """Run yt-dlp extraction and retry YouTube with alternate player clients on bot/403/format blocks."""
         ydl_logger = _YtdlpCaptureLogger()
         opts = build_opts(ydl_logger)
         try:
@@ -300,24 +300,39 @@ class DownloaderService:
             return info
         except (DownloadError, GeoRestrictedError, UnavailableVideoError, UnsupportedError) as exc:
             classified = classify_ytdlp_error(exc, ydl_logger.messages)
-            if platform != "youtube" or not isinstance(classified, RateLimitOrAuthError):
+            should_retry = platform == "youtube" and (
+                isinstance(classified, (RateLimitOrAuthError, UnsupportedURLError))
+                or type(classified) is DownloaderError
+            )
+            if not should_retry:
                 raise classified from exc
 
             has_cookies = "cookiefile" in opts
             logger.warning(
-                "YouTube extraction blocked (%s) for %s (cookies=%s); trying fallback clients",
+                "YouTube extraction failed (%s: %s) for %s (cookies=%s); trying fallback clients",
+                type(classified).__name__,
                 exc,
                 url,
                 has_cookies,
             )
-            fallback_sets: tuple[list[str], ...] = (
-                (["web_safari", "web_embedded", "mweb"],)
+            fallback_sets: tuple[tuple[bool, list[str]], ...] = (
+                (
+                    (True, ["tv_samsung", "tv", "web_safari"]),
+                    (True, ["web_embedded", "mweb"]),
+                    (False, ["tv_simply", "tv_samsung", "visionos"]),
+                )
                 if has_cookies
-                else (["tv_simply", "web_embedded", "tv"], ["mweb", "ios", "android"])
+                else (
+                    (False, ["tv_simply", "web_embedded", "tv"]),
+                    (False, ["mweb", "ios", "android"]),
+                )
             )
-            for clients in fallback_sets:
+            for use_cookies, clients in fallback_sets:
                 retry_logger = _YtdlpCaptureLogger()
                 retry_opts = build_opts(retry_logger)
+                if not use_cookies:
+                    retry_opts.pop("cookiefile", None)
+                retry_opts["cachedir"] = False
                 existing_args = dict(retry_opts.get("extractor_args") or {})
                 yt_args = dict(existing_args.get("youtube") or {})
                 yt_args["player_client"] = clients
@@ -329,10 +344,21 @@ class DownloaderService:
                     if info:
                         if out_messages is not None:
                             out_messages.extend(retry_logger.messages)
-                        logger.info("YouTube fallback clients %s succeeded for %s", clients, url)
+                        logger.info(
+                            "YouTube fallback clients %s (cookies=%s) succeeded for %s",
+                            clients,
+                            use_cookies,
+                            url,
+                        )
                         return info
                 except (DownloadError, GeoRestrictedError, UnavailableVideoError, UnsupportedError) as retry_exc:
-                    logger.debug("YouTube fallback clients %s failed for %s: %s", clients, url, retry_exc)
+                    logger.debug(
+                        "YouTube fallback clients %s (cookies=%s) failed for %s: %s",
+                        clients,
+                        use_cookies,
+                        url,
+                        retry_exc,
+                    )
                     continue
             raise classified from exc
 

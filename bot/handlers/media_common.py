@@ -77,6 +77,7 @@ def format_downloader_error(
     loc: LocaleBundle,
     *,
     max_audio_duration_override: int | None = None,
+    user_id: int | None = None,
 ) -> str:
     """Map typed DownloaderError exceptions to localized user-friendly strings."""
     upload_mb = settings.max_upload_bytes // (1024 * 1024)
@@ -84,22 +85,31 @@ def format_downloader_error(
     max_minutes = max(1, effective_dur // 60)
 
     if isinstance(exc, PrivateOrDeletedError):
-        return loc.error_private_or_deleted
-    if isinstance(exc, UnsupportedURLError):
-        return loc.error_unsupported_url
-    if isinstance(exc, FileTooLargeError):
-        return loc.error_file_too_large.format(upload_mb=upload_mb)
-    if isinstance(exc, GeoBlockedError):
-        return loc.error_geo_blocked
-    if isinstance(exc, RateLimitOrAuthError):
-        return loc.error_rate_limit_or_auth
-    if isinstance(exc, DurationLimitError):
-        return loc.error_duration_limit.format(max_minutes=max_minutes)
-    if isinstance(exc, DownloadTimeoutError):
-        return loc.error_timeout
-    if isinstance(exc, NoAudioStreamError):
-        return loc.error_no_audio_in_video
-    return loc.error_download_failed
+        msg = loc.error_private_or_deleted
+    elif isinstance(exc, UnsupportedURLError):
+        msg = loc.error_unsupported_url
+    elif isinstance(exc, FileTooLargeError):
+        msg = loc.error_file_too_large.format(upload_mb=upload_mb)
+    elif isinstance(exc, GeoBlockedError):
+        msg = loc.error_geo_blocked
+    elif isinstance(exc, RateLimitOrAuthError):
+        msg = loc.error_rate_limit_or_auth
+    elif isinstance(exc, DurationLimitError):
+        msg = loc.error_duration_limit.format(max_minutes=max_minutes)
+    elif isinstance(exc, DownloadTimeoutError):
+        msg = loc.error_timeout
+    elif isinstance(exc, NoAudioStreamError):
+        msg = loc.error_no_audio_in_video
+    else:
+        msg = loc.error_download_failed
+
+    if user_id is not None and user_id in settings.admin_ids and (
+        type(exc) in (DownloaderError, RateLimitOrAuthError, UnsupportedURLError, NoAudioStreamError)
+    ):
+        detail = " ".join(str(exc).split())[:280]
+        if detail:
+            msg = f"{msg}\n\n<code>[{type(exc).__name__}] {html.escape(detail)}</code>"
+    return msg
 
 
 def is_telegram_too_large_error(exc: Exception) -> bool:

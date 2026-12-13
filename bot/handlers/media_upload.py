@@ -156,7 +156,7 @@ async def handle_incoming_media(
             await show_error_on_status(status_msg, message, loc.error_download_failed)
     except DownloaderError as exc:
         logger.warning("FFmpeg/media processing failed user_id=%s: %s", user_id, exc)
-        await show_error_on_status(status_msg, message, format_downloader_error(exc, settings, loc))
+        await show_error_on_status(status_msg, message, format_downloader_error(exc, settings, loc, user_id=user_id))
     except RecognitionError as exc:
         logger.warning("Shazam recognition failed user_id=%s: %s", user_id, exc)
         await show_error_on_status(status_msg, message, loc.error_recognition_failed)

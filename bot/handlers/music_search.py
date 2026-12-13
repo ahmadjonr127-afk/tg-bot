@@ -152,7 +152,7 @@ async def handle_text_search(
         )
     except DownloaderError as exc:
         logger.warning("Music search failed user_id=%s query=%r err=%s", user_id, query[:60], exc)
-        await show_error_on_status(status_msg, message, format_downloader_error(exc, settings, loc))
+        await show_error_on_status(status_msg, message, format_downloader_error(exc, settings, loc, user_id=user_id))
     except Exception:
         logger.exception("Unexpected error during music search user_id=%s", user_id)
         await show_error_on_status(status_msg, message, loc.error_unexpected)
