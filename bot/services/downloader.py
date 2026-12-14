@@ -8,8 +8,11 @@ import subprocess
 import time
 from dataclasses import dataclass
 from io import BytesIO
+import json
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
+import urllib.request
 
 import yt_dlp
 from mutagen.id3 import APIC, ID3, TIT2, TPE1, ID3NoHeaderError
@@ -319,12 +322,18 @@ class DownloaderService:
                 (
                     (True, ["tv_samsung", "tv", "web_safari"]),
                     (True, ["web_embedded", "mweb"]),
-                    (False, ["tv_simply", "tv_samsung", "visionos"]),
+                    (False, ["android_vr"]),
+                    (False, ["tv_simply"]),
+                    (False, ["ios"]),
                 )
                 if has_cookies
                 else (
-                    (False, ["tv_simply", "web_embedded", "tv"]),
-                    (False, ["mweb", "ios", "android"]),
+                    (False, ["android_vr"]),
+                    (False, ["tv_simply"]),
+                    (False, ["web_embedded"]),
+                    (False, ["ios"]),
+                    (False, ["mweb"]),
+                    (False, ["tv_downgraded"]),
                 )
             )
             for use_cookies, clients in fallback_sets:
@@ -333,6 +342,8 @@ class DownloaderService:
                 if not use_cookies:
                     retry_opts.pop("cookiefile", None)
                 retry_opts["cachedir"] = False
+                if _HAS_IMPERSONATE and ImpersonateTarget is not None and "impersonate" not in retry_opts:
+                    retry_opts["impersonate"] = ImpersonateTarget.from_str("chrome")
                 existing_args = dict(retry_opts.get("extractor_args") or {})
                 yt_args = dict(existing_args.get("youtube") or {})
                 yt_args["player_client"] = clients
@@ -497,7 +508,19 @@ class DownloaderService:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
         except (DownloadError, UnsupportedError) as exc:
-            raise classify_ytdlp_error(exc, ydl_logger.messages) from exc
+            classified = classify_ytdlp_error(exc, ydl_logger.messages)
+            if isinstance(classified, RateLimitOrAuthError):
+                logger.warning("YouTube search blocked (%s); falling back to SoundCloud search", exc)
+                sc_logger = _YtdlpCaptureLogger()
+                sc_opts = self._base_ydl_opts("soundcloud", sc_logger)
+                sc_opts.update({"extract_flat": "in_playlist", "skip_download": True})
+                try:
+                    with yt_dlp.YoutubeDL(sc_opts) as ydl:
+                        info = ydl.extract_info(f"scsearch{limit}:{query}", download=False)
+                except (DownloadError, UnsupportedError) as sc_exc:
+                    raise classified from sc_exc
+            else:
+                raise classified from exc
 
         entries = (info or {}).get("entries") or []
         results: list[SearchResult] = []
@@ -632,6 +655,79 @@ class DownloaderService:
 
         return tg_thumb
 
+    def _fetch_youtube_oembed_query(self, url: str) -> str | None:
+        """Resolve title/author via YouTube oEmbed (works without cookies/bot-check) for audio fallback."""
+        oembed_url = f"https://www.youtube.com/oembed?url={quote(url, safe='')}&format=json"
+        try:
+            req = urllib.request.Request(oembed_url, headers={"User-Agent": "Mozilla/5.0"})
+            proxy = self._settings.effective_proxy_url
+            if proxy and proxy.startswith(("http://", "https://")):
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+                resp_ctx = opener.open(req, timeout=6)
+            else:
+                resp_ctx = urllib.request.urlopen(req, timeout=6)
+            with resp_ctx as resp:
+                if getattr(resp, "status", 200) != 200:
+                    return None
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        except Exception as exc:
+            logger.debug("YouTube oEmbed lookup failed for %s: %s", url, exc)
+            return None
+
+        title = str(data.get("title") or "").strip()
+        author = str(data.get("author_name") or "").strip()
+        if not title:
+            return None
+        if author and author.casefold() not in title.casefold():
+            return f"{author} - {title}"
+        return title
+
+    def _download_audio_from_soundcloud_fallback(
+        self,
+        query: str,
+        build_opts: Callable[[_YtdlpCaptureLogger], dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Search SoundCloud via yt-dlp and download the best matching audio track when YouTube blocks IP."""
+        cleaned = query.strip()
+        if not cleaned:
+            return None
+        probe_logger = _YtdlpCaptureLogger()
+        probe_opts = self._base_ydl_opts("soundcloud", probe_logger)
+        probe_opts.update({"skip_download": True, "extract_flat": False})
+        try:
+            with yt_dlp.YoutubeDL(probe_opts) as ydl:
+                probe_info = ydl.extract_info(f"scsearch3:{cleaned}", download=False)
+        except Exception as exc:
+            logger.debug("SoundCloud fallback search failed for %r: %s", cleaned, exc)
+            return None
+
+        entries = [e for e in ((probe_info or {}).get("entries") or []) if isinstance(e, dict)]
+        chosen: dict[str, Any] | None = None
+        for entry in entries:
+            dur = entry.get("duration")
+            if isinstance(dur, (int, float)) and dur > self.max_audio_duration:
+                continue
+            if entry.get("webpage_url") or entry.get("url"):
+                chosen = entry
+                break
+        if chosen is None:
+            return None
+
+        target_url = str(chosen.get("webpage_url") or chosen.get("url"))
+        dl_logger = _YtdlpCaptureLogger()
+        dl_opts = build_opts(dl_logger)
+        dl_opts.pop("cookiefile", None)
+        dl_opts.pop("extractor_args", None)
+        try:
+            with yt_dlp.YoutubeDL(dl_opts) as ydl:
+                info = ydl.extract_info(target_url, download=True)
+            if info:
+                logger.info("SoundCloud fallback succeeded for %r -> %s", cleaned, target_url)
+            return info
+        except Exception as exc:
+            logger.debug("SoundCloud fallback download failed for %s: %s", target_url, exc)
+            return None
+
     def _download_mp3_sync(
         self,
         url: str,
@@ -652,7 +748,31 @@ class DownloaderService:
             )
             return opts
 
-        info = self._extract_with_ytdlp_fallback(url, platform, _build, download=True)
+        try:
+            info = self._extract_with_ytdlp_fallback(url, platform, _build, download=True)
+        except DownloaderError as exc:
+            if platform == "youtube" and not isinstance(exc, DurationLimitError):
+                fallback_query = (
+                    f"{preferred_artist or ''} {preferred_title or ''}".strip()
+                    if (preferred_artist or preferred_title)
+                    else (self._fetch_youtube_oembed_query(url) or "")
+                )
+                if fallback_query:
+                    logger.warning(
+                        "YouTube MP3 failed (%s) for %s; trying SoundCloud fallback query=%r",
+                        type(exc).__name__,
+                        url,
+                        fallback_query,
+                    )
+                    sc_info = self._download_audio_from_soundcloud_fallback(fallback_query, _build)
+                    if sc_info:
+                        info = sc_info
+                    else:
+                        raise
+                else:
+                    raise
+            else:
+                raise
 
         if not info:
             raise DownloaderError("Failed to download audio")
@@ -883,7 +1003,22 @@ class DownloaderService:
                 )
                 return opts
 
-            info = self._extract_with_ytdlp_fallback(url, platform, _build, download=True)
+            try:
+                info = self._extract_with_ytdlp_fallback(url, platform, _build, download=True)
+            except DownloaderError as exc:
+                if platform == "youtube" and not isinstance(exc, DurationLimitError):
+                    fallback_query = self._fetch_youtube_oembed_query(url) or ""
+                    sc_info = (
+                        self._download_audio_from_soundcloud_fallback(fallback_query, _build)
+                        if fallback_query
+                        else None
+                    )
+                    if sc_info:
+                        info = sc_info
+                    else:
+                        raise
+                else:
+                    raise
 
             resolved = self._resolve_downloaded_file(
                 info or {},

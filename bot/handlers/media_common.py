@@ -109,6 +109,8 @@ def format_downloader_error(
         detail = " ".join(str(exc).split())[:280]
         if detail:
             msg = f"{msg}\n\n<code>[{type(exc).__name__}] {html.escape(detail)}</code>"
+        if isinstance(exc, RateLimitOrAuthError) and "youtube" in detail.lower():
+            msg += "\n\n<i>💡 Совет админу: YouTube блокирует IP сервера. Загрузите cookies через /admin_media → 🍪 YouTube Cookies или задайте PROXY_URL.</i>"
     return msg
 
 
