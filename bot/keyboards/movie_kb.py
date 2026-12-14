@@ -44,6 +44,7 @@ def movie_results_keyboard(
     more_key: str | None = None,
     prev_key: str | None = None,
     inline_query: str | None = None,
+    genre_reroll_cb: str | None = None,
 ) -> InlineKeyboardMarkup:
     """Build inline keyboard of movie search results with pagination and inline search."""
     rows = [
@@ -72,6 +73,13 @@ def movie_results_keyboard(
                 )
             )
         rows.append(nav_row)
+    if genre_reroll_cb:
+        rows.append(
+            [
+                InlineKeyboardButton(text=loc.btn_random_movie, callback_data="mact:rand"),
+                InlineKeyboardButton(text=loc.btn_random_genre, callback_data=genre_reroll_cb),
+            ]
+        )
     if inline_query is not None:
         rows.append(
             [
@@ -86,15 +94,19 @@ def movie_results_keyboard(
 
 
 def movies_prompt_inline_kb(loc: LocaleBundle) -> InlineKeyboardMarkup:
-    """Quick inline-search launcher attached to the Movies prompt."""
+    """Quick random movie, random genre, and inline-search launcher attached to the Movies prompt."""
     return InlineKeyboardMarkup(
         inline_keyboard=[
+            [
+                InlineKeyboardButton(text=loc.btn_random_movie, callback_data="mact:rand"),
+                InlineKeyboardButton(text=loc.btn_random_genre, callback_data="mact:rand_genre"),
+            ],
             [
                 InlineKeyboardButton(
                     text=loc.btn_inline_movies,
                     switch_inline_query_current_chat="фильм ",
                 )
-            ]
+            ],
         ]
     )
 
@@ -170,6 +182,13 @@ def movie_details_keyboard(
                 )
             ]
         )
+
+    rows.append(
+        [
+            InlineKeyboardButton(text=loc.btn_random_movie, callback_data="mact:rand"),
+            InlineKeyboardButton(text=loc.btn_random_genre, callback_data="mact:rand_genre"),
+        ]
+    )
 
     rows.append(
         [

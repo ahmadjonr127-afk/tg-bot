@@ -11,7 +11,7 @@ from typing import Any
 
 import aiohttp
 from mutagen.id3 import ID3
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter
 
 from bot.services.lyrics_service import clean_song_title_for_lyrics
 
@@ -107,16 +107,27 @@ def _extract_vinyl_accent(cover: Image.Image) -> tuple[int, int, int] | None:
     return _hsv_to_rgb255(h, s, 0.96)
 
 
+def _enhance_artwork(img: Image.Image) -> Image.Image:
+    """Subtly boost vibrancy, contrast, and crispness for cover art."""
+    rgb = img.convert("RGB")
+    rgb = ImageEnhance.Color(rgb).enhance(1.12)
+    rgb = ImageEnhance.Contrast(rgb).enhance(1.06)
+    rgb = ImageEnhance.Sharpness(rgb).enhance(1.15)
+    return rgb
+
+
 def _compose_vinyl_record_cover(label_cover: Image.Image, size: int) -> Image.Image:
-    """Overlay realistic translucent vinyl grooves, diagonal gloss, and 3D spindle onto full-bleed cover art."""
-    hi = max(128, size * 2)
+    """Overlay 3x-supersampled vinyl grooves, iridescent dual sheen, and 3D spindle onto cover art."""
+    hi = max(192, size * 3)
     c = hi // 2
     r_disc = c
-    r_label = int(r_disc * 0.365)
+    r_label = int(r_disc * 0.375)
+    r_deadwax = int(r_disc * 0.425)
 
-    # 1. Full-bleed cover artwork filling 100% of the circle
-    canvas = label_cover.convert("RGBA").resize((hi, hi), Image.Resampling.LANCZOS)
-    accent = _extract_vinyl_accent(label_cover)
+    # 1. Full-bleed enhanced cover artwork filling 100% of the circle
+    enhanced = _enhance_artwork(label_cover)
+    canvas = enhanced.resize((hi, hi), Image.Resampling.LANCZOS).convert("RGBA")
+    accent = _extract_vinyl_accent(enhanced)
 
     # 2. Subtle dark vignette over the grooved outer vinyl ring so grooves & label boundary read naturally
     groove_zone = Image.new("L", (hi, hi), 255)
@@ -124,50 +135,78 @@ def _compose_vinyl_record_cover(label_cover: Image.Image, size: int) -> Image.Im
         (c - r_label, c - r_label, c + r_label, c + r_label),
         fill=0,
     )
-    groove_zone = groove_zone.filter(ImageFilter.GaussianBlur(radius=max(2, hi * 0.008)))
+    groove_zone = groove_zone.filter(ImageFilter.GaussianBlur(radius=max(2, hi * 0.007)))
 
-    shade = Image.new("RGBA", (hi, hi), (0, 0, 0, 42))
+    shade = Image.new("RGBA", (hi, hi), (6, 8, 14, 48))
     shade.putalpha(ImageChops.multiply(shade.getchannel("A"), groove_zone))
     canvas = Image.alpha_composite(canvas, shade)
 
-    # 3. Fine concentric vinyl grooves across r_label..r_disc
+    # Subtle darker deadwax run-out band just outside the center label + soft outer rim vignette
+    deadwax = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
+    dw_draw = ImageDraw.Draw(deadwax)
+    dw_draw.ellipse(
+        (c - r_deadwax, c - r_deadwax, c + r_deadwax, c + r_deadwax),
+        outline=(0, 0, 0, 42),
+        width=max(4, r_deadwax - r_label),
+    )
+    deadwax = deadwax.filter(ImageFilter.GaussianBlur(radius=max(3, hi * 0.008)))
+    canvas = Image.alpha_composite(canvas, deadwax)
+
+    # 3. Fine 3x-supersampled concentric vinyl micro-grooves across r_deadwax..r_disc
     grooves_dark = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
     gd_draw = ImageDraw.Draw(grooves_dark)
     grooves_light = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
     gl_draw = ImageDraw.Draw(grooves_light)
 
-    step = max(3, hi // 240)  # ~4px at 960 -> crisp 2px vinyl grooves at 480
-    for idx, r in enumerate(range(r_label + 2, r_disc, step)):
+    step = max(3, hi // 340)
+    for idx, r in enumerate(range(r_deadwax, r_disc - 4, step)):
         if idx % 2 == 0:
-            gd_draw.ellipse((c - r, c - r, c + r, c + r), outline=(0, 0, 0, 52), width=1)
+            gd_draw.ellipse((c - r, c - r, c + r, c + r), outline=(0, 0, 0, 58), width=1)
         else:
-            gl_draw.ellipse((c - r, c - r, c + r, c + r), outline=(255, 255, 255, 34), width=1)
+            gl_draw.ellipse((c - r, c - r, c + r, c + r), outline=(255, 255, 255, 38), width=1)
 
-    # Subtle LP track-break grooves + inner label boundary + outer record rim
-    for band in (0.58, 0.79):
+    # Subtle LP track-break grooves + deadwax ring + inner label boundary + glossy outer rim
+    for band in (0.54, 0.71, 0.86):
         rb = int(r_disc * band)
-        gd_draw.ellipse((c - rb, c - rb, c + rb, c + rb), outline=(0, 0, 0, 88), width=3)
-    gd_draw.ellipse((c - r_label, c - r_label, c + r_label, c + r_label), outline=(0, 0, 0, 120), width=3)
+        gd_draw.ellipse((c - rb, c - rb, c + rb, c + rb), outline=(0, 0, 0, 100), width=max(2, hi // 380))
+        gl_draw.ellipse((c - rb + 2, c - rb + 2, c + rb - 2, c + rb - 2), outline=(255, 255, 255, 32), width=1)
+
+    gd_draw.ellipse((c - r_label, c - r_label, c + r_label, c + r_label), outline=(0, 0, 0, 145), width=max(3, hi // 300))
     gl_draw.ellipse(
-        (c - (r_label - 2), c - (r_label - 2), c + (r_label - 2), c + (r_label - 2)),
-        outline=(255, 255, 255, 45),
-        width=2,
+        (c - (r_label - 3), c - (r_label - 3), c + (r_label - 3), c + (r_label - 3)),
+        outline=(255, 255, 255, 68),
+        width=max(2, hi // 450),
     )
-    gd_draw.ellipse((0, 0, hi - 1, hi - 1), outline=(8, 10, 14, 165), width=max(4, hi // 75))
+    # Delicate inner embossed press ring on the center label
+    r_emboss = int(r_disc * 0.145)
+    gd_draw.ellipse((c - r_emboss, c - r_emboss, c + r_emboss, c + r_emboss), outline=(0, 0, 0, 48), width=2)
+    gl_draw.ellipse((c - r_emboss + 2, c - r_emboss + 2, c + r_emboss - 2, c + r_emboss - 2), outline=(255, 255, 255, 42), width=1)
+
+    # Outer glossy rim & specular bevel
+    gd_draw.ellipse((0, 0, hi - 1, hi - 1), outline=(6, 8, 14, 190), width=max(5, hi // 85))
+    r_bevel = r_disc - max(5, hi // 95)
+    gl_draw.ellipse((c - r_bevel, c - r_bevel, c + r_bevel, c + r_bevel), outline=(255, 255, 255, 62), width=max(2, hi // 420))
 
     canvas = Image.alpha_composite(canvas, grooves_dark)
 
-    # 4. Realistic diagonal vinyl light reflection (two opposite cones on outer grooved zone)
-    sheen_rgb = accent if accent is not None else (255, 255, 255)
+    # 4. Studio anisotropic vinyl light reflection (primary + accent iridescent cones)
+    sheen_rgb = accent if accent is not None else (190, 210, 255)
+    alt_rgb = (
+        min(255, (sheen_rgb[0] + 110) // 2),
+        min(255, (sheen_rgb[1] + 180) // 2),
+        min(255, (sheen_rgb[2] + 240) // 2),
+    )
     outer_box = (0, 0, hi - 1, hi - 1)
 
     wide_cone = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
     wc_draw = ImageDraw.Draw(wide_cone)
-    wc_draw.pieslice(outer_box, start=202, end=260, fill=(*sheen_rgb, 62))
-    wc_draw.pieslice(outer_box, start=22, end=80, fill=(*sheen_rgb, 62))
-    wc_draw.pieslice(outer_box, start=218, end=246, fill=(255, 255, 255, 86))
-    wc_draw.pieslice(outer_box, start=38, end=66, fill=(255, 255, 255, 86))
-    wide_cone = wide_cone.filter(ImageFilter.GaussianBlur(radius=max(10, hi * 0.045)))
+    wc_draw.pieslice(outer_box, start=196, end=264, fill=(*sheen_rgb, 68))
+    wc_draw.pieslice(outer_box, start=16, end=84, fill=(*sheen_rgb, 68))
+    wc_draw.pieslice(outer_box, start=206, end=222, fill=(*alt_rgb, 56))
+    wc_draw.pieslice(outer_box, start=26, end=42, fill=(*alt_rgb, 56))
+    wc_draw.pieslice(outer_box, start=219, end=245, fill=(255, 255, 255, 98))
+    wc_draw.pieslice(outer_box, start=39, end=65, fill=(255, 255, 255, 98))
+    wide_cone = wide_cone.filter(ImageFilter.GaussianBlur(radius=max(12, hi * 0.042)))
 
     # Restrict sheen strictly to the grooved outer ring (not over the inner label circle)
     cone_alpha = ImageChops.multiply(wide_cone.getchannel("A"), groove_zone)
@@ -177,60 +216,66 @@ def _compose_vinyl_record_cover(label_cover: Image.Image, size: int) -> Image.Im
     # Boost light groove rings specifically inside the glossy reflection cones for crisp vinyl shine
     lit_grooves = Image.new("RGBA", (hi, hi), (255, 255, 255, 0))
     lg_mask = ImageChops.multiply(grooves_light.getchannel("A"), cone_alpha)
-    # Amplify groove highlight contrast inside the light cone
-    lg_mask = lg_mask.point(lambda p: min(255, int(p * 3.2)))
+    lg_mask = lg_mask.point(lambda p: min(255, int(p * 3.5)))
     lit_grooves.putalpha(lg_mask)
     canvas = Image.alpha_composite(canvas, lit_grooves)
     canvas = Image.alpha_composite(canvas, grooves_light)
 
-    # 5. Realistic 3D metallic center spindle hub
+    # 5. Studio 3D metallic center spindle hub
     hub = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
     hub_draw = ImageDraw.Draw(hub)
 
-    r_shadow = max(8, int(r_disc * 0.072))
+    r_shadow = max(10, int(r_disc * 0.075))
     shadow_layer = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
     ImageDraw.Draw(shadow_layer).ellipse(
         (c - r_shadow, c - r_shadow, c + r_shadow, c + r_shadow),
-        fill=(0, 0, 0, 170),
+        fill=(0, 0, 0, 185),
     )
-    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=max(3, hi * 0.008)))
+    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=max(4, hi * 0.009)))
     canvas = Image.alpha_composite(canvas, shadow_layer)
 
-    r_metal = max(6, int(r_disc * 0.056))
+    r_metal = max(8, int(r_disc * 0.056))
     hub_draw.ellipse(
         (c - r_metal, c - r_metal, c + r_metal, c + r_metal),
-        fill=(152, 160, 174, 255),
-        outline=(70, 76, 88, 255),
-        width=2,
+        fill=(148, 156, 172, 255),
+        outline=(56, 62, 74, 255),
+        width=max(2, hi // 450),
     )
-    # Soft top-left metallic highlight on spindle collar
+    # Top-left metallic highlight + bottom-right bevel shade on spindle collar
     hub_draw.pieslice(
         (c - r_metal + 2, c - r_metal + 2, c + r_metal - 2, c + r_metal - 2),
-        start=165,
-        end=315,
-        fill=(226, 232, 242, 230),
+        start=150,
+        end=320,
+        fill=(232, 238, 248, 235),
+    )
+    hub_draw.pieslice(
+        (c - r_metal + 2, c - r_metal + 2, c + r_metal - 2, c + r_metal - 2),
+        start=-30,
+        end=140,
+        fill=(92, 100, 114, 190),
     )
 
-    r_recess = max(4, int(r_disc * 0.036))
+    r_recess = max(5, int(r_disc * 0.036))
     hub_draw.ellipse(
         (c - r_recess, c - r_recess, c + r_recess, c + r_recess),
-        fill=(48, 52, 62, 255),
+        fill=(36, 40, 48, 255),
+        outline=(24, 26, 32, 255),
+        width=max(1, hi // 600),
     )
 
-    r_pin = max(3, int(r_disc * 0.024))
+    r_pin = max(4, int(r_disc * 0.024))
     hub_draw.ellipse(
         (c - r_pin, c - r_pin, c + r_pin, c + r_pin),
-        fill=(172, 180, 194, 255),
-        outline=(220, 226, 238, 255),
-        width=1,
+        fill=(178, 186, 200, 255),
+        outline=(228, 234, 245, 255),
+        width=max(1, hi // 600),
     )
-    # Specular glint on center pin
     glint_r = max(2, r_pin // 2)
     gx = c - max(1, r_pin // 3)
     gy = c - max(1, r_pin // 3)
     hub_draw.ellipse(
         (gx - glint_r, gy - glint_r, gx + glint_r, gy + glint_r),
-        fill=(250, 252, 255, 255),
+        fill=(252, 254, 255, 255),
     )
     canvas = Image.alpha_composite(canvas, hub)
 
@@ -299,10 +344,9 @@ def _prepare_square_cover_sync(
             img = img.crop((left, top, left + side, top + side))
         if use_vinyl:
             final_img = _compose_vinyl_record_cover(img, size)
-        elif img.size != (size, size):
-            final_img = img.resize((size, size), Image.Resampling.LANCZOS)
         else:
-            final_img = img
+            enhanced = _enhance_artwork(img)
+            final_img = enhanced.resize((size, size), Image.Resampling.LANCZOS) if enhanced.size != (size, size) else enhanced
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     final_img.save(output_path, format="JPEG", quality=95)

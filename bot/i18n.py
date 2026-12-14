@@ -62,14 +62,17 @@ class LocaleBundle:
     query_too_short: str
     lyrics_header: str
     lyrics_not_found: str
+    similar_results_header: str
 
     # Inline Buttons (Media & Lyrics)
     btn_recognize_music: str
     btn_download_audio_from_video: str
+    btn_fallback_mp3: str
     btn_download_full_mp3: str
     btn_open_shazam: str
     btn_lyrics: str
     btn_make_circle: str
+    btn_similar_tracks: str
     btn_circle_plain: str
     btn_circle_vinyl: str
     btn_search_lyrics_bottom: str
@@ -99,8 +102,12 @@ class LocaleBundle:
     movies_prep_note: str
     btn_movie_trailer: str
     btn_more_movies: str
+    btn_random_movie: str
+    btn_random_genre: str
     btn_movie_new_search: str
     btn_movie_exit: str
+    movies_random_searching: str
+    movies_genre_header: str
     movies_trailer_searching: str
     movies_trailer_not_found: str
 
@@ -218,12 +225,15 @@ RU = LocaleBundle(
     query_too_short="✏️ Введите минимум 3 символа для поиска музыки или отправьте ссылку на видео.",
     lyrics_header="📝 <b>Текст песни: {artist} — {title}</b>\n\n",
     lyrics_not_found="😔 Текст этой песни не найден в базе. Возможно, это инструментал или редкий трек.",
+    similar_results_header="🔁 <b>Похожие треки для:</b> <code>{title}</code>\nВыберите трек:",
     btn_recognize_music="🎵 Распознать музыку",
     btn_download_audio_from_video="🎧 Скачать только аудио",
+    btn_fallback_mp3="🎧 Скачать хотя бы MP3",
     btn_download_full_mp3="⬇️ Скачать полную версию (MP3)",
     btn_open_shazam="🔗 Открыть в Shazam",
     btn_lyrics="📝 Текст песни",
     btn_make_circle="⭕ Сделать кружок",
+    btn_similar_tracks="🔁 Похожие треки",
     btn_circle_plain="🖼️ Просто обложка",
     btn_circle_vinyl="💿 Виниловая пластинка",
     btn_search_lyrics_bottom="📝 Найти текст песни",
@@ -257,8 +267,12 @@ RU = LocaleBundle(
     movies_prep_note="\n\n<i>🧩 Модуль кинопоиска готов к расширению (подключите KINOPOISK_API_KEY / TMDB_API_KEY в .env для полных описаний и рейтингов РФ).</i>",
     btn_movie_trailer="🎥 Смотреть / найти трейлер",
     btn_more_movies="➕ Больше фильмов",
+    btn_random_movie="🎲 Случайный фильм",
+    btn_random_genre="🎭 Случайный жанр",
     btn_movie_new_search="🔎 Искать другой фильм",
     btn_movie_exit="◀️ Выйти из фильмов",
+    movies_random_searching="🎲 Подбираю случайный фильм...",
+    movies_genre_header="🎭 <b>Жанр: {genre}</b> — подборка фильмов:\nВыберите карточку:",
     movies_trailer_searching="🎥 Ищу трейлер на YouTube...",
     movies_trailer_not_found="😔 Трейлер не найден или превышает лимит Telegram.",
     error_private_or_deleted="🔒 Не удалось получить доступ: аккаунт приватный, видео удалено или закрыто.",
@@ -374,12 +388,15 @@ UZ = LocaleBundle(
     query_too_short="✏️ Qidirish uchun kamida 3 ta belgi kiriting yoki video havola yuboring.",
     lyrics_header="📝 <b>Qo'shiq matni: {artist} — {title}</b>\n\n",
     lyrics_not_found="😔 Bu qo'shiq matni bazadan topilmadi.",
+    similar_results_header="🔁 <b>O'xshash qo'shiqlar:</b> <code>{title}</code>\nTanlang:",
     btn_recognize_music="🎵 Musiqani aniqlash",
     btn_download_audio_from_video="🎧 Faqat audio yuklash",
+    btn_fallback_mp3="🎧 MP3 shaklida yuklash",
     btn_download_full_mp3="⬇️ To'liq versiyani yuklash (MP3)",
     btn_open_shazam="🔗 Shazam'da ochish",
     btn_lyrics="📝 Qo'shiq matni",
     btn_make_circle="⭕ Doira video",
+    btn_similar_tracks="🔁 O'xshash treklar",
     btn_circle_plain="🖼️ Oddiy muqova",
     btn_circle_vinyl="💿 Vinil plastinka",
     btn_search_lyrics_bottom="📝 Qo'shiq matnini topish",
@@ -413,8 +430,12 @@ UZ = LocaleBundle(
     movies_prep_note="\n\n<i>🧩 To'liq tavsiflar va KP/TMDB reytinglari uchun .env ga KINOPOISK_API_KEY / TMDB_API_KEY qo'shing.</i>",
     btn_movie_trailer="🎥 Treylerni topish",
     btn_more_movies="➕ Ko'proq filmlar",
+    btn_random_movie="🎲 Tasodifiy film",
+    btn_random_genre="🎭 Tasodifiy janr",
     btn_movie_new_search="🔎 Boshqa film qidirish",
     btn_movie_exit="◀️ Filmlardan chiqish",
+    movies_random_searching="🎲 Tasodifiy film tanlanmoqda...",
+    movies_genre_header="🎭 <b>Janr: {genre}</b> — filmlar to'plami:\nTanlang:",
     movies_trailer_searching="🎥 YouTube'dan treyler qidirilmoqda...",
     movies_trailer_not_found="😔 Treyler topilmadi yoki Telegram limitidan katta.",
     error_private_or_deleted="🔒 Kontent yopiq, o'chirilgan yoki shaxsiy akkauntda.",
@@ -530,12 +551,15 @@ EN = LocaleBundle(
     query_too_short="✏️ Enter at least 3 characters to search music or paste a video link.",
     lyrics_header="📝 <b>Lyrics: {artist} — {title}</b>\n\n",
     lyrics_not_found="😔 Lyrics not found for this track.",
+    similar_results_header="🔁 <b>Similar tracks for:</b> <code>{title}</code>\nSelect a track:",
     btn_recognize_music="🎵 Recognize Music",
     btn_download_audio_from_video="🎧 Audio Only (MP3)",
+    btn_fallback_mp3="🎧 Download MP3 Instead",
     btn_download_full_mp3="⬇️ Download Full MP3",
     btn_open_shazam="🔗 Open in Shazam",
     btn_lyrics="📝 Lyrics",
     btn_make_circle="⭕ Video Note",
+    btn_similar_tracks="🔁 Similar Tracks",
     btn_circle_plain="🖼️ Spinning cover",
     btn_circle_vinyl="💿 Vinyl record",
     btn_search_lyrics_bottom="📝 Find Lyrics",
@@ -569,8 +593,12 @@ EN = LocaleBundle(
     movies_prep_note="\n\n<i>🧩 Ready for full KP/TMDB integration (add KINOPOISK_API_KEY / TMDB_API_KEY in .env).</i>",
     btn_movie_trailer="🎥 Watch / Find Trailer",
     btn_more_movies="➕ More Movies",
+    btn_random_movie="🎲 Random Movie",
+    btn_random_genre="🎭 Random Genre",
     btn_movie_new_search="🔎 Search Another Movie",
     btn_movie_exit="◀️ Exit Movies",
+    movies_random_searching="🎲 Picking a random movie...",
+    movies_genre_header="🎭 <b>Genre: {genre}</b> — curated picks:\nSelect a title:",
     movies_trailer_searching="🎥 Searching YouTube trailer...",
     movies_trailer_not_found="😔 Trailer not found or exceeds Telegram file size limit.",
     error_private_or_deleted="🔒 Content is private, deleted, or unavailable.",

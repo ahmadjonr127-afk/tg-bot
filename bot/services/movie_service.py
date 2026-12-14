@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import random
 import re
 import time
 from dataclasses import dataclass
@@ -16,6 +17,36 @@ logger = logging.getLogger(__name__)
 _IMDB_ID_RE = re.compile(r"^tt\d+$")
 _KP_RATING_RE = re.compile(r"<kp_rating[^>]*>([0-9]+(?:\.[0-9]+)?)</kp_rating>")
 _IMDB_RATING_RE = re.compile(r"<imdb_rating[^>]*>([0-9]+(?:\.[0-9]+)?)</imdb_rating>")
+
+MOVIE_GENRES: tuple[tuple[int, dict[str, str]], ...] = (
+    (28, {"ru": "Боевик", "uz": "Jangari", "en": "Action"}),
+    (35, {"ru": "Комедия", "uz": "Komediya", "en": "Comedy"}),
+    (878, {"ru": "Фантастика", "uz": "Fantastika", "en": "Sci-Fi"}),
+    (53, {"ru": "Триллер", "uz": "Triller", "en": "Thriller"}),
+    (18, {"ru": "Драма", "uz": "Drama", "en": "Drama"}),
+    (27, {"ru": "Ужасы", "uz": "Dahshat", "en": "Horror"}),
+    (9648, {"ru": "Детектив", "uz": "Detektiv", "en": "Mystery"}),
+    (12, {"ru": "Приключения", "uz": "Sarguzasht", "en": "Adventure"}),
+    (16, {"ru": "Мультфильм", "uz": "Multfilm", "en": "Animation"}),
+    (80, {"ru": "Криминал", "uz": "Jinoyat", "en": "Crime"}),
+    (10749, {"ru": "Мелодрама", "uz": "Melodrama", "en": "Romance"}),
+    (14, {"ru": "Фэнтези", "uz": "Fentezi", "en": "Fantasy"}),
+)
+
+_FALLBACK_GENRE_MOVIES: dict[int, tuple[tuple[str, str, str, str], ...]] = {
+    28: (("tt0468569", "The Dark Knight", "2008", "9.0"), ("tt1392190", "Mad Max: Fury Road", "2015", "8.1"), ("tt0133093", "The Matrix", "1999", "8.7")),
+    35: (("tt1675434", "The Intouchables", "2011", "8.5"), ("tt0109830", "Forrest Gump", "1994", "8.8"), ("tt2278388", "The Grand Budapest Hotel", "2014", "8.1")),
+    878: (("tt1375666", "Inception", "2010", "8.8"), ("tt0816692", "Interstellar", "2014", "8.7"), ("tt1160419", "Dune", "2021", "8.0")),
+    53: (("tt6751668", "Parasite", "2019", "8.5"), ("tt0114369", "Se7en", "1995", "8.6"), ("tt1130884", "Shutter Island", "2010", "8.2")),
+    18: (("tt0111161", "The Shawshank Redemption", "1994", "9.3"), ("tt0120689", "The Green Mile", "1999", "8.6"), ("tt2582802", "Whiplash", "2014", "8.5")),
+    27: (("tt0081505", "The Shining", "1980", "8.4"), ("tt5052448", "Get Out", "2017", "7.8"), ("tt0078748", "Alien", "1979", "8.5")),
+    9648: (("tt8946378", "Knives Out", "2019", "7.9"), ("tt0482571", "The Prestige", "2006", "8.5"), ("tt0443706", "Zodiac", "2007", "7.7")),
+    12: (("tt0167260", "The Lord of the Rings", "2003", "9.0"), ("tt0325980", "Pirates of the Caribbean", "2003", "8.1"), ("tt0088763", "Back to the Future", "1985", "8.5")),
+    16: (("tt0245429", "Spirited Away", "2001", "8.6"), ("tt4633694", "Spider-Man: Into the Spider-Verse", "2018", "8.4"), ("tt2380307", "Coco", "2017", "8.4")),
+    80: (("tt0068646", "The Godfather", "1972", "9.2"), ("tt0110912", "Pulp Fiction", "1994", "8.9"), ("tt0993846", "The Wolf of Wall Street", "2013", "8.2")),
+    10749: (("tt0338013", "Eternal Sunshine of the Spotless Mind", "2004", "8.3"), ("tt3783958", "La La Land", "2016", "8.0"), ("tt0120338", "Titanic", "1997", "7.9")),
+    14: (("tt0120737", "The Lord of the Rings: The Fellowship of the Ring", "2001", "8.9"), ("tt0241527", "Harry Potter and the Sorcerer's Stone", "2001", "7.7"), ("tt0457430", "Pan's Labyrinth", "2006", "8.2")),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,33 +368,141 @@ class MovieService:
             media_type = entry.get("media_type")
             if media_type not in {"movie", "tv"}:
                 continue
-            mid = entry.get("id")
-            title = (entry.get("title") or entry.get("name") or "").strip()
-            if not mid or not title:
-                continue
-            orig = (entry.get("original_title") or entry.get("original_name") or "").strip() or None
-            if orig == title:
-                orig = None
-            date_val = str(entry.get("release_date") or entry.get("first_air_date") or "")
-            year = date_val[:4] if len(date_val) >= 4 else None
-            vote = entry.get("vote_average")
-            poster = f"https://image.tmdb.org/t/p/w500{entry['poster_path']}" if entry.get("poster_path") else None
-            items.append(
-                MovieSummary(
-                    source="tmdb",
-                    movie_id=str(mid),
-                    title=title,
-                    original_title=orig,
-                    year=year,
-                    kind="TV" if media_type == "tv" else "Movie",
-                    rating=f"{vote:.1f}" if isinstance(vote, (int, float)) and vote > 0 else None,
-                    poster_url=poster,
-                    media_type=media_type,
-                )
-            )
+            item = self._tmdb_entry_to_summary(entry, default_media_type=media_type)
+            if item is not None:
+                items.append(item)
             if len(items) >= limit:
                 break
         return items
+
+    @staticmethod
+    def _tmdb_entry_to_summary(entry: dict[str, Any], *, default_media_type: str = "movie") -> MovieSummary | None:
+        media_type = str(entry.get("media_type") or default_media_type)
+        mid = entry.get("id")
+        title = (entry.get("title") or entry.get("name") or "").strip()
+        if not mid or not title:
+            return None
+        orig = (entry.get("original_title") or entry.get("original_name") or "").strip() or None
+        if orig == title:
+            orig = None
+        date_val = str(entry.get("release_date") or entry.get("first_air_date") or "")
+        year = date_val[:4] if len(date_val) >= 4 else None
+        vote = entry.get("vote_average")
+        poster = f"https://image.tmdb.org/t/p/w500{entry['poster_path']}" if entry.get("poster_path") else None
+        return MovieSummary(
+            source="tmdb",
+            movie_id=str(mid),
+            title=title,
+            original_title=orig,
+            year=year,
+            kind="TV" if media_type == "tv" else "Movie",
+            rating=f"{vote:.1f}" if isinstance(vote, (int, float)) and vote > 0 else None,
+            poster_url=poster,
+            media_type=media_type,
+        )
+
+    async def _discover_tmdb(
+        self,
+        *,
+        lang: str,
+        genre_id: int | None = None,
+        page: int = 1,
+        min_votes: int = 250,
+        min_rating: float = 6.2,
+    ) -> list[MovieSummary]:
+        if not self._settings.tmdb_api_key.strip():
+            return []
+        tmdb_lang = {"ru": "ru-RU", "uz": "ru-RU", "en": "en-US"}.get(lang, "ru-RU")
+        auth_headers, auth_params = self._tmdb_auth()
+        params: dict[str, Any] = {
+            **auth_params,
+            "language": tmdb_lang,
+            "sort_by": "popularity.desc",
+            "include_adult": "false",
+            "vote_count.gte": min_votes,
+            "vote_average.gte": min_rating,
+            "page": page,
+        }
+        if genre_id is not None:
+            params["with_genres"] = str(genre_id)
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=self._timeout)) as session:
+                async with session.get(
+                    "https://api.themoviedb.org/3/discover/movie",
+                    headers=auth_headers,
+                    params=params,
+                    proxy=self._http_proxy(),
+                ) as resp:
+                    if resp.status != 200:
+                        return []
+                    data = await resp.json()
+        except Exception as exc:
+            logger.warning("TMDB discover error: %s", exc)
+            return []
+
+        items: list[MovieSummary] = []
+        for entry in data.get("results") or []:
+            if isinstance(entry, dict):
+                item = self._tmdb_entry_to_summary(entry, default_media_type="movie")
+                if item is not None:
+                    items.append(item)
+        return items
+
+    @staticmethod
+    def _fallback_summaries_for_genre(genre_id: int) -> list[MovieSummary]:
+        rows = _FALLBACK_GENRE_MOVIES.get(genre_id, ())
+        return [
+            MovieSummary(
+                source="imdb",
+                movie_id=imdb_id,
+                title=title,
+                original_title=None,
+                year=year,
+                kind="Movie",
+                rating=rating,
+                poster_url=None,
+            )
+            for imdb_id, title, year, rating in rows
+        ]
+
+    async def get_random_movie(self, *, lang: str = "ru") -> MovieSummary:
+        """Pick a random high-rated popular movie (via TMDB discover or curated fallback)."""
+        if self._settings.tmdb_api_key.strip():
+            page = random.randint(1, 20)
+            items = await self._discover_tmdb(lang=lang, page=page, min_votes=300, min_rating=6.5)
+            if not items and page != 1:
+                items = await self._discover_tmdb(lang=lang, page=1, min_votes=300, min_rating=6.5)
+            if items:
+                return random.choice(items)
+
+        all_fallback = [item for gid in _FALLBACK_GENRE_MOVIES for item in self._fallback_summaries_for_genre(gid)]
+        return random.choice(all_fallback)
+
+    async def get_movies_by_random_genre(
+        self,
+        *,
+        lang: str = "ru",
+        limit: int = 6,
+        exclude_genre_id: int | None = None,
+    ) -> tuple[str, int, list[MovieSummary]]:
+        """Pick a random genre and return (localized_genre_name, genre_id, movies)."""
+        candidates = [g for g in MOVIE_GENRES if g[0] != exclude_genre_id] or list(MOVIE_GENRES)
+        genre_id, names = random.choice(candidates)
+        genre_name = names.get(lang, names["ru"])
+
+        items: list[MovieSummary] = []
+        if self._settings.tmdb_api_key.strip():
+            page = random.randint(1, 8)
+            items = await self._discover_tmdb(lang=lang, genre_id=genre_id, page=page, min_votes=200, min_rating=6.2)
+            if not items and page != 1:
+                items = await self._discover_tmdb(lang=lang, genre_id=genre_id, page=1, min_votes=200, min_rating=6.2)
+
+        if not items:
+            items = self._fallback_summaries_for_genre(genre_id)
+        else:
+            random.shuffle(items)
+
+        return genre_name, genre_id, items[:limit]
 
     @staticmethod
     def _parse_kp_rating_xml(xml_text: str) -> tuple[str | None, str | None]:

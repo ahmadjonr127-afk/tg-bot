@@ -264,7 +264,15 @@ async def build_song_actions_keyboard(
             "cover_url": cover_url,
         }
     )
-    return song_actions_keyboard(lyrics_key, loc, circle_key=circle_key)
+    similar_key = await media_cache.save_callback_payload(
+        {
+            "type": "similar",
+            "artist": artist,
+            "title": title,
+            "video_id": video_id,
+        }
+    )
+    return song_actions_keyboard(lyrics_key, loc, circle_key=circle_key, similar_key=similar_key)
 
 
 async def build_search_keyboard_items(
@@ -282,6 +290,7 @@ async def build_search_keyboard_items(
                 "artist": item.artist,
                 "duration": item.duration,
                 "url": item.url,
+                "cover_url": item.thumbnail_url,
             }
         )
         keyboard_items.append((key, item))

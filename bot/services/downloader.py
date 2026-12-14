@@ -377,11 +377,15 @@ class DownloaderService:
                 f"b"
             )
         return (
-            f"bv*[filesize<{target_mb}M]+ba[filesize<{audio_cap}M]/"
-            f"bv*[filesize_approx<{target_mb}M]+ba[filesize_approx<{audio_cap}M]/"
+            f"bv*[height<=1080][filesize<{target_mb}M]+ba[filesize<{audio_cap}M]/"
+            f"bv*[height<=1080][filesize_approx<{target_mb}M]+ba[filesize_approx<{audio_cap}M]/"
+            f"bv*[height<=720][filesize<{target_mb}M]+ba[filesize<{audio_cap}M]/"
+            f"bv*[height<=720][filesize_approx<{target_mb}M]+ba[filesize_approx<{audio_cap}M]/"
+            f"bv*[height<=480][filesize<{target_mb}M]+ba[filesize<{audio_cap}M]/"
+            f"bv*[height<=480][filesize_approx<{target_mb}M]+ba[filesize_approx<{audio_cap}M]/"
             f"b[filesize<{target_mb}M]/"
             f"b[filesize_approx<{target_mb}M]/"
-            f"bv*+ba/b"
+            f"bv*[height<=720]+ba/bv*+ba/b"
         )
 
     def _download_video_sync(self, url: str, platform: str, work_dir: Path) -> DownloadedVideo:
@@ -685,6 +689,7 @@ class DownloaderService:
                 raw_audio.replace(target_mp3)
             mp3_path = target_mp3
         else:
+            audio_bitrate = "256k" if (duration is None or duration <= 600) else "192k"
             cmd = [
                 "ffmpeg",
                 "-y",
@@ -697,7 +702,7 @@ class DownloaderService:
                 "-c:a",
                 "libmp3lame",
                 "-b:a",
-                "192k",
+                audio_bitrate,
                 "-threads",
                 "0",
                 str(target_mp3),
@@ -993,7 +998,7 @@ class DownloaderService:
                 "-loop",
                 "1",
                 "-framerate",
-                "24",
+                "30",
                 "-i",
                 str(cover_path),
                 "-ss",
@@ -1015,27 +1020,36 @@ class DownloaderService:
                 cmd.extend(["-tune", "stillimage"])
             cmd.extend([
                 "-preset",
-                "veryfast",
+                "faster",
                 "-crf",
-                "23",
+                "18",
+                "-profile:v",
+                "high",
+                "-level",
+                "4.1",
                 "-pix_fmt",
                 "yuv420p",
                 "-g",
-                "48",
+                "60",
                 "-r",
-                "24",
+                "30",
                 "-c:a",
                 "aac",
                 "-b:a",
-                "128k",
+                "192k",
                 "-ar",
                 "44100",
                 "-ac",
                 "2",
             ])
+            af_filters: list[str] = []
+            if clip_dur >= 2:
+                af_filters.append("afade=t=in:st=0:d=0.35")
             if is_truncated and clip_dur >= 4:
                 fade_start = max(0.0, float(clip_dur) - 1.2)
-                cmd.extend(["-af", f"afade=t=out:st={fade_start:.2f}:d=1.2"])
+                af_filters.append(f"afade=t=out:st={fade_start:.2f}:d=1.2")
+            if af_filters:
+                cmd.extend(["-af", ",".join(af_filters)])
             cmd.extend(["-shortest", "-movflags", "+faststart", str(out_mp4)])
 
             returncode, stderr = await self._run_subprocess(cmd, timeout=self._settings.ffmpeg_timeout)

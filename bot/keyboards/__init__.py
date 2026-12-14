@@ -7,6 +7,7 @@ from bot.keyboards.media_kb import (
     SearchCallback,
     SearchMoreCallback,
     ShazamDownloadCallback,
+    SimilarTracksCallback,
     VideoCallback,
     circle_style_keyboard,
     inline_track_keyboard,
@@ -15,6 +16,7 @@ from bot.keyboards.media_kb import (
     shazam_result_keyboard,
     song_actions_keyboard,
     video_actions_keyboard,
+    video_fallback_audio_keyboard,
 )
 from bot.keyboards.movie_kb import (
     MovieMoreCallback,
@@ -36,6 +38,7 @@ __all__ = [
     "SearchCallback",
     "SearchMoreCallback",
     "ShazamDownloadCallback",
+    "SimilarTracksCallback",
     "VideoCallback",
     "circle_style_keyboard",
     "inline_movie_preview_keyboard",
@@ -48,4 +51,5 @@ __all__ = [
     "shazam_result_keyboard",
     "song_actions_keyboard",
     "video_actions_keyboard",
+    "video_fallback_audio_keyboard",
 ]

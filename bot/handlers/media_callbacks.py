@@ -34,6 +34,7 @@ from bot.keyboards.media_kb import (
     SearchCallback,
     SearchMoreCallback,
     ShazamDownloadCallback,
+    SimilarTracksCallback,
     VideoCallback,
     circle_style_keyboard,
 )
@@ -132,6 +133,7 @@ async def deliver_search_track_to_chat(
     title = str(payload["title"])
     artist = str(payload["artist"])
     duration = payload.get("duration")
+    cover_url = payload.get("cover_url")
 
     if isinstance(duration, (int, float)) and duration > downloader.max_audio_duration:
         max_minutes = max(1, downloader.max_audio_duration // 60)
@@ -147,6 +149,7 @@ async def deliver_search_track_to_chat(
         video_id=video_id,
         source_url=url,
         platform="youtube",
+        cover_url=str(cover_url) if cover_url else None,
     ):
         return
 
@@ -172,6 +175,7 @@ async def deliver_search_track_to_chat(
             loc,
             source_url=url,
             platform="youtube",
+            cover_url=str(cover_url) if cover_url else None,
         )
         await safe_delete_message(status_msg)
         logger.info(
@@ -725,14 +729,14 @@ async def cb_make_video_note(
             explicit_cover_url=str(explicit_cover_url) if explicit_cover_url else None,
             video_id=video_id or None,
             audio_path=audio_path,
-            size=480,
+            size=640,
             style=style,
         )
         video_note = await downloader.create_music_video_note(
             audio_path,
             cover_path,
             max_duration=59,
-            size=480,
+            size=640,
         )
 
         if target_msg is not None:
@@ -933,6 +937,19 @@ async def cb_fetch_lyrics(
         await callback.answer()
         status_msg = await target.answer(loc.status_fetching_lyrics)
         try:
+            cached_row = None if cached_lyrics else await media_cache.get_cached_lyrics(artist, title)
+            if cached_row is not None:
+                c_artist, c_title, c_text, _ = cached_row
+                header = loc.lyrics_header.format(
+                    artist=html.escape(c_artist),
+                    title=html.escape(c_title),
+                )
+                chunks = split_lyrics_chunks(header, html.escape(c_text))
+                await status_msg.edit_text(chunks[0])
+                for extra in chunks[1:]:
+                    await target.answer(extra)
+                return
+
             res = await lyrics_service.fetch_lyrics(
                 artist=artist,
                 title=title,
@@ -943,6 +960,12 @@ async def cb_fetch_lyrics(
                 await show_error_on_status(status_msg, target, loc.lyrics_not_found)
                 return
 
+            await media_cache.set_cached_lyrics(
+                artist=artist or res.artist,
+                title=title or res.title,
+                text=res.text,
+                source=res.source,
+            )
             header = loc.lyrics_header.format(
                 artist=html.escape(res.artist),
                 title=html.escape(res.title),
@@ -973,6 +996,12 @@ async def cb_fetch_lyrics(
             )
             return
 
+        await media_cache.set_cached_lyrics(
+            artist=artist or res.artist,
+            title=title or res.title,
+            text=res.text,
+            source=res.source,
+        )
         header = loc.lyrics_header.format(
             artist=html.escape(res.artist),
             title=html.escape(res.title),
@@ -984,3 +1013,64 @@ async def cb_fetch_lyrics(
         )
     except Exception:
         logger.exception("Inline lyrics lookup error for user_id=%s artist=%r title=%r", user_id, artist, title)
+
+
+@router.callback_query(SimilarTracksCallback.filter())
+async def cb_similar_tracks(
+    callback: CallbackQuery,
+    callback_data: SimilarTracksCallback,
+    settings: Settings,
+    db: Database,
+    downloader: DownloaderService,
+    media_cache: MediaCacheService,
+) -> None:
+    """Find similar tracks for the current song and display a clickable track list."""
+    user_id = callback.from_user.id if callback.from_user else 0
+    loc = await _get_loc(db, settings, user_id)
+    enabled, _ = await check_media_module_enabled(db, settings, downloader, user_id)
+    if not enabled:
+        await callback.answer(loc.media_disabled, show_alert=True)
+        return
+
+    payload = await media_cache.get_callback_payload(callback_data.key)
+    if payload is None or not isinstance(callback.message, Message):
+        await callback.answer(loc.callback_expired, show_alert=True)
+        return
+
+    artist = str(payload.get("artist") or "").strip()
+    title = str(payload.get("title") or "").strip()
+    current_vid = str(payload.get("video_id") or "").strip()
+
+    clean_artist = "" if artist.lower() in {"unknown artist", "unknown", ""} else artist
+    search_query = f"{clean_artist} {title}".strip() if not clean_artist else f"{clean_artist} лучшие песни"
+
+    await callback.answer()
+    target = callback.message
+    status_msg = await target.answer(loc.status_searching)
+    try:
+        raw_results = await downloader.search_tracks(search_query[:120], limit=SEARCH_PAGE_SIZE + 3)
+        filtered = [
+            item
+            for item in raw_results
+            if item.video_id != current_vid and item.title.casefold() != title.casefold()
+        ]
+        results = filtered[:SEARCH_PAGE_SIZE] or raw_results[:SEARCH_PAGE_SIZE]
+        if not results:
+            await show_error_on_status(status_msg, target, loc.search_no_results)
+            return
+
+        _, markup = await build_music_search_view(
+            query=search_query,
+            results=results,
+            offset=0,
+            media_cache=media_cache,
+            loc=loc,
+        )
+        display_name = f"{clean_artist} — {title}".strip(" —") if clean_artist else title
+        header = loc.similar_results_header.format(title=html.escape(display_name[:80]))
+        await status_msg.edit_text(header, reply_markup=markup)
+    except DownloaderError as exc:
+        await show_error_on_status(status_msg, target, format_downloader_error(exc, settings, loc, user_id=user_id))
+    except Exception:
+        logger.exception("Similar tracks lookup error user_id=%s", user_id)
+        await show_error_on_status(status_msg, target, loc.error_unexpected)

@@ -418,6 +418,101 @@ async def cb_movie_new_search(
         await callback.message.answer(loc.movies_prompt, reply_markup=movies_prompt_inline_kb(loc))
 
 
+@router.callback_query(F.data == "mact:rand")
+async def cb_random_movie(
+    callback: CallbackQuery,
+    db: Database,
+    settings: Settings,
+    movie_service: MovieService,
+    media_cache: MediaCacheService,
+) -> None:
+    """Pick a random popular movie and deliver its full poster card."""
+    user_id = callback.from_user.id if callback.from_user else None
+    lang, loc = await _get_loc(db, settings, user_id)
+    movie_cfg = await db.get_movie_settings()
+    is_admin = user_id is not None and user_id in settings.admin_ids
+    if not movie_cfg.movies_enabled and not is_admin:
+        await callback.answer(loc.movies_disabled, show_alert=True)
+        return
+
+    if not isinstance(callback.message, Message):
+        await callback.answer(loc.callback_expired, show_alert=True)
+        return
+
+    await callback.answer()
+    target = callback.message
+    status_msg = await target.answer(loc.movies_random_searching)
+    try:
+        summary = await movie_service.get_random_movie(lang=lang)
+        await deliver_movie_details_to_chat(
+            target=target,
+            lang=lang,
+            loc=loc,
+            db=db,
+            movie_service=movie_service,
+            media_cache=media_cache,
+            summary=summary,
+        )
+        await safe_delete_message(status_msg)
+    except Exception:
+        logger.exception("Random movie error user_id=%s", user_id)
+        await status_msg.edit_text(loc.error_unexpected)
+
+
+@router.callback_query((F.data == "mact:rand_genre") | F.data.startswith("mact:rg:"))
+async def cb_random_genre(
+    callback: CallbackQuery,
+    db: Database,
+    settings: Settings,
+    movie_service: MovieService,
+    media_cache: MediaCacheService,
+) -> None:
+    """Pick a random movie genre and show curated movies in that genre."""
+    user_id = callback.from_user.id if callback.from_user else None
+    lang, loc = await _get_loc(db, settings, user_id)
+    movie_cfg = await db.get_movie_settings()
+    is_admin = user_id is not None and user_id in settings.admin_ids
+    if not movie_cfg.movies_enabled and not is_admin:
+        await callback.answer(loc.movies_disabled, show_alert=True)
+        return
+
+    if not isinstance(callback.message, Message):
+        await callback.answer(loc.callback_expired, show_alert=True)
+        return
+
+    exclude_id: int | None = None
+    data_str = callback.data or ""
+    if data_str.startswith("mact:rg:"):
+        raw_id = data_str.removeprefix("mact:rg:")
+        if raw_id.isdigit():
+            exclude_id = int(raw_id)
+
+    await callback.answer()
+    target = callback.message
+    status_msg = await target.answer(loc.movies_searching)
+    try:
+        genre_name, genre_id, results = await movie_service.get_movies_by_random_genre(
+            lang=lang,
+            limit=movie_cfg.results_limit,
+            exclude_genre_id=exclude_id,
+        )
+        keyboard_items: list[tuple[str, MovieSummary]] = []
+        for item in results:
+            key = await media_cache.save_callback_payload(movie_summary_to_payload(item))
+            keyboard_items.append((key, item))
+        header = loc.movies_genre_header.format(genre=html.escape(genre_name))
+        kb = movie_results_keyboard(
+            keyboard_items,
+            loc,
+            inline_query="фильм ",
+            genre_reroll_cb=f"mact:rg:{genre_id}",
+        )
+        await status_msg.edit_text(header, reply_markup=kb)
+    except Exception:
+        logger.exception("Random genre movies error user_id=%s", user_id)
+        await status_msg.edit_text(loc.error_unexpected)
+
+
 @router.callback_query(F.data == "mact:exit")
 async def cb_movie_exit(
     callback: CallbackQuery,

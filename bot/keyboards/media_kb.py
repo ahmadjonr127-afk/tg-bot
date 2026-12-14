@@ -51,6 +51,12 @@ class SearchMoreCallback(CallbackData, prefix="mre"):
     key: str
 
 
+class SimilarTracksCallback(CallbackData, prefix="sim"):
+    """Callback payload reference for finding similar tracks (<= 14 bytes)."""
+
+    key: str
+
+
 def video_actions_keyboard(key: str, loc: LocaleBundle) -> InlineKeyboardMarkup:
     """Build inline keyboard attached under downloaded videos."""
     return InlineKeyboardMarkup(
@@ -67,6 +73,20 @@ def video_actions_keyboard(key: str, loc: LocaleBundle) -> InlineKeyboardMarkup:
                     callback_data=VideoCallback(action="aud", key=key).pack(),
                 ),
             ],
+        ]
+    )
+
+
+def video_fallback_audio_keyboard(key: str, loc: LocaleBundle) -> InlineKeyboardMarkup:
+    """Build single-button fallback keyboard to extract MP3 when video exceeds upload limit."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=loc.btn_fallback_mp3,
+                    callback_data=VideoCallback(action="aud", key=key).pack(),
+                )
+            ]
         ]
     )
 
@@ -102,6 +122,7 @@ def song_actions_keyboard(
     loc: LocaleBundle,
     *,
     circle_key: str | None = None,
+    similar_key: str | None = None,
 ) -> InlineKeyboardMarkup:
     """Build inline keyboard attached directly beneath downloaded MP3 audio tracks."""
     row: list[InlineKeyboardButton] = [
@@ -117,7 +138,17 @@ def song_actions_keyboard(
                 callback_data=CircleCallback(key=circle_key).pack(),
             )
         )
-    return InlineKeyboardMarkup(inline_keyboard=[row])
+    rows: list[list[InlineKeyboardButton]] = [row]
+    if similar_key:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=loc.btn_similar_tracks,
+                    callback_data=SimilarTracksCallback(key=similar_key).pack(),
+                )
+            ]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def circle_style_keyboard(circle_key: str, loc: LocaleBundle) -> InlineKeyboardMarkup:

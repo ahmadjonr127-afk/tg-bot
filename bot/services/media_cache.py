@@ -78,6 +78,20 @@ class MediaCacheService:
         await self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_callback_expires ON callback_store (expires_at)"
         )
+        await self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS lyrics_cache (
+                artist_norm TEXT NOT NULL,
+                title_norm TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                title TEXT NOT NULL,
+                text TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                PRIMARY KEY (artist_norm, title_norm)
+            )
+            """
+        )
         await self._conn.commit()
         await self.purge_expired()
         logger.info("Initialized MediaCacheService at %s", self._db_path)
@@ -334,6 +348,64 @@ class MediaCacheService:
             await cursor.close()
             await conn.commit()
         return deleted
+
+    @staticmethod
+    def _norm_lyric_part(value: str) -> str:
+        return " ".join(value.casefold().split())
+
+    async def get_cached_lyrics(self, artist: str, title: str) -> tuple[str, str, str, str] | None:
+        """Return cached (artist, title, text, source) if stored in SQLite."""
+        if self._conn is None:
+            return None
+        a_norm = self._norm_lyric_part(artist)
+        t_norm = self._norm_lyric_part(title)
+        if not t_norm:
+            return None
+        async with self._lock:
+            cursor = await self._conn.execute(
+                """
+                SELECT artist, title, text, source
+                FROM lyrics_cache
+                WHERE artist_norm = ? AND title_norm = ?
+                """,
+                (a_norm, t_norm),
+            )
+            row = await cursor.fetchone()
+            await cursor.close()
+        if row is None:
+            return None
+        return str(row["artist"]), str(row["title"]), str(row["text"]), str(row["source"])
+
+    async def set_cached_lyrics(
+        self,
+        *,
+        artist: str,
+        title: str,
+        text: str,
+        source: str,
+    ) -> None:
+        """Persist fetched lyrics in SQLite so repeat lookups are instant."""
+        if self._conn is None:
+            return
+        a_norm = self._norm_lyric_part(artist)
+        t_norm = self._norm_lyric_part(title)
+        if not t_norm or not text.strip():
+            return
+        async with self._lock:
+            await self._conn.execute(
+                """
+                INSERT INTO lyrics_cache (artist_norm, title_norm, artist, title, text, source, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(artist_norm, title_norm) DO UPDATE SET
+                    artist = excluded.artist,
+                    title = excluded.title,
+                    text = excluded.text,
+                    source = excluded.source,
+                    created_at = excluded.created_at
+                """,
+                (a_norm, t_norm, artist, title, text, source, time.time()),
+            )
+            await self._conn.commit()
 
     @staticmethod
     def get_valid_snippet_path(snippet_path: str | None, ttl_seconds: int) -> Path | None:

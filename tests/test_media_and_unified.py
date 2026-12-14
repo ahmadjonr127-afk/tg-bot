@@ -35,12 +35,14 @@ from bot.keyboards.media_kb import (
     SearchCallback,
     SearchMoreCallback,
     ShazamDownloadCallback,
+    SimilarTracksCallback,
     VideoCallback,
     circle_style_keyboard,
     search_results_keyboard,
     shazam_result_keyboard,
     song_actions_keyboard,
     video_actions_keyboard,
+    video_fallback_audio_keyboard,
 )
 from bot.keyboards.movie_kb import (
     MovieMoreCallback,
@@ -48,6 +50,7 @@ from bot.keyboards.movie_kb import (
     MovieTrailerCallback,
     movie_details_keyboard,
     movie_results_keyboard,
+    movies_prompt_inline_kb,
 )
 from bot.keyboards.user_kb import MENU_BUTTON_TEXTS, main_menu_kb
 from bot.main import create_bot, create_dispatcher
@@ -198,9 +201,14 @@ def test_all_keyboards_and_callbacks_under_64_bytes() -> None:
         assert ShazamDownloadCallback.unpack(shz_kb.inline_keyboard[0][0].callback_data).key == key
         assert LyricsCallback.unpack(shz_kb.inline_keyboard[1][0].callback_data).key == key
 
-        song_kb = song_actions_keyboard(key, loc, circle_key=key)
+        song_kb = song_actions_keyboard(key, loc, circle_key=key, similar_key=key)
+        assert len(song_kb.inline_keyboard[0]) == 2
         assert LyricsCallback.unpack(song_kb.inline_keyboard[0][0].callback_data).key == key
         assert CircleCallback.unpack(song_kb.inline_keyboard[0][1].callback_data).key == key
+        assert SimilarTracksCallback.unpack(song_kb.inline_keyboard[1][0].callback_data).key == key
+
+        fb_kb = video_fallback_audio_keyboard(key, loc)
+        assert VideoCallback.unpack(fb_kb.inline_keyboard[0][0].callback_data).action == "aud"
 
         style_kb = circle_style_keyboard(key, loc)
         assert len(style_kb.inline_keyboard[0]) == 2
@@ -256,6 +264,12 @@ def test_all_keyboards_and_callbacks_under_64_bytes() -> None:
         )
         det_kb = movie_details_keyboard(key, mov_det, loc)
         assert MovieTrailerCallback.unpack(det_kb.inline_keyboard[0][0].callback_data).key == key
+        assert any(btn.callback_data == "mact:rand" for row in det_kb.inline_keyboard for btn in row)
+        assert any(btn.callback_data == "mact:rand_genre" for row in det_kb.inline_keyboard for btn in row)
+
+        prompt_kb = movies_prompt_inline_kb(loc)
+        assert prompt_kb.inline_keyboard[0][0].callback_data == "mact:rand"
+        assert prompt_kb.inline_keyboard[0][1].callback_data == "mact:rand_genre"
 
 
 @pytest.mark.asyncio
@@ -355,6 +369,11 @@ async def test_lyrics_cached_and_movie_provider_selection() -> None:
         '<rating><kp_rating num_vote="100">8.672</kp_rating><imdb_rating num_vote="200">8.8</imdb_rating></rating>'
     ) == ("8.7", "8.8")
     assert MovieService._extract_wiki_title("https://ru.wikipedia.org/wiki/%D0%9D%D0%B0%D1%87%D0%B0%D0%BB%D0%BE_(%D1%84%D0%B8%D0%BB%D1%8C%D0%BC,_2010)") == "Начало_(фильм,_2010)"
+
+    rand_mov = await MovieService(s_default).get_random_movie(lang="ru")
+    assert rand_mov.movie_id.startswith("tt")
+    g_name, g_id, g_items = await MovieService(s_default).get_movies_by_random_genre(lang="ru", limit=3, exclude_genre_id=28)
+    assert g_name and g_id != 28 and len(g_items) >= 1
 
 
 @pytest.mark.asyncio

@@ -20,9 +20,9 @@ from bot.handlers.media_common import (
     show_error_on_status,
 )
 from bot.i18n import ALL_MENU_BUTTON_TEXTS, LocaleBundle, get_locale
-from bot.keyboards.media_kb import video_actions_keyboard
+from bot.keyboards.media_kb import video_actions_keyboard, video_fallback_audio_keyboard
 from bot.media_utils import contains_any_url, extract_supported_url, make_temp_path, safe_remove
-from bot.services.downloader import DownloaderError, DownloaderService, DownloadedVideo
+from bot.services.downloader import DownloaderError, DownloaderService, DownloadedVideo, FileTooLargeError
 from bot.services.media_cache import MediaCacheService
 
 logger = logging.getLogger(__name__)
@@ -195,15 +195,40 @@ async def handle_video_link(
 
     except DownloaderError as exc:
         logger.warning("Video download failed user_id=%s url=%s err=%s", user_id, parsed.normalized_url, exc)
-        await show_error_on_status(status_msg, message, format_downloader_error(exc, settings, loc, user_id=user_id))
+        err_text = format_downloader_error(exc, settings, loc, user_id=user_id)
+        if isinstance(exc, FileTooLargeError):
+            fb_key = await media_cache.save_callback_payload(
+                {
+                    "type": "video",
+                    "url": parsed.normalized_url,
+                    "platform": parsed.platform,
+                    "cache_key": parsed.cache_key,
+                    "title": "Video",
+                }
+            )
+            try:
+                await status_msg.edit_text(err_text, reply_markup=video_fallback_audio_keyboard(fb_key, loc))
+            except TelegramBadRequest:
+                await message.answer(err_text, reply_markup=video_fallback_audio_keyboard(fb_key, loc))
+        else:
+            await show_error_on_status(status_msg, message, err_text)
     except Exception as exc:
         if is_telegram_too_large_error(exc):
             upload_mb = settings.max_upload_bytes // (1024 * 1024)
-            await show_error_on_status(
-                status_msg,
-                message,
-                loc.error_file_too_large.format(upload_mb=upload_mb),
+            err_text = loc.error_file_too_large.format(upload_mb=upload_mb)
+            fb_key = await media_cache.save_callback_payload(
+                {
+                    "type": "video",
+                    "url": parsed.normalized_url,
+                    "platform": parsed.platform,
+                    "cache_key": parsed.cache_key,
+                    "title": "Video",
+                }
             )
+            try:
+                await status_msg.edit_text(err_text, reply_markup=video_fallback_audio_keyboard(fb_key, loc))
+            except TelegramBadRequest:
+                await message.answer(err_text, reply_markup=video_fallback_audio_keyboard(fb_key, loc))
         else:
             logger.exception("Unexpected error handling link user_id=%s url=%s", user_id, parsed.normalized_url)
             await show_error_on_status(status_msg, message, loc.error_unexpected)
