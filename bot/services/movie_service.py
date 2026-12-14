@@ -1,16 +1,30 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlparse
 
 import aiohttp
 
 from bot.config import Settings
 
 logger = logging.getLogger(__name__)
+
+_IMDB_ID_RE = re.compile(r"^tt\d+$")
+_KP_RATING_RE = re.compile(r"<kp_rating[^>]*>([0-9]+(?:\.[0-9]+)?)</kp_rating>")
+_IMDB_RATING_RE = re.compile(r"<imdb_rating[^>]*>([0-9]+(?:\.[0-9]+)?)</imdb_rating>")
+
+
+@dataclass(frozen=True, slots=True)
+class _ExternalEnrichment:
+    kp_id: str | None = None
+    rating_kp: str | None = None
+    rating_imdb: str | None = None
+    ruwiki_title: str | None = None
+    enwiki_title: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +73,16 @@ class MovieService:
         self._settings = settings
         self._timeout = timeout
         self._search_cache: dict[tuple[str, str, str], tuple[float, list[MovieSummary]]] = {}
+        self._enrichment_cache: dict[str, tuple[float, _ExternalEnrichment]] = {}
+
+    def _tmdb_auth(self) -> tuple[dict[str, str], dict[str, str]]:
+        """Return (headers, query_params) supporting both TMDB v3 API keys and v4 Bearer JWT tokens."""
+        key = self._settings.tmdb_api_key.strip()
+        if not key:
+            return {}, {}
+        if key.startswith("eyJ") and "." in key:
+            return {"Authorization": f"Bearer {key}"}, {}
+        return {}, {"api_key": key}
 
     @property
     def active_provider_name(self) -> str:
@@ -143,7 +167,8 @@ class MovieService:
             if details is not None:
                 return details
 
-        # Zero-key IMDb fallback details (optionally enriched by OMDb if configured)
+        # Zero-key IMDb fallback details (optionally enriched by OMDb if configured,
+        # otherwise enriched via Wikidata + Kinopoisk XML + Wikipedia)
         if summary.movie_id.startswith("tt") and self._settings.omdb_api_key.strip():
             enriched = await self._details_omdb(summary)
             if enriched is not None:
@@ -151,24 +176,52 @@ class MovieService:
 
         year_suffix = f" {summary.year}" if summary.year else ""
         kp_query = quote(f"{summary.title}{year_suffix}".strip())
+        kp_url = f"https://www.kinopoisk.ru/index.php?kp_query={kp_query}"
+        rating_kp: str | None = None
+        rating_imdb: str | None = summary.rating
+        description: str | None = None
+        title = summary.title
+        original_title = summary.original_title
+
+        if _IMDB_ID_RE.match(summary.movie_id):
+            ext = await self._fetch_external_enrichment(summary.movie_id)
+            if ext.kp_id:
+                kp_url = f"https://www.kinopoisk.ru/film/{ext.kp_id}/"
+            if ext.rating_kp:
+                rating_kp = ext.rating_kp
+            if ext.rating_imdb:
+                rating_imdb = ext.rating_imdb
+
+            wiki_target = self._pick_wiki_target(ext, lang)
+            if wiki_target is not None:
+                wiki_title, wiki_lang = wiki_target
+                localized_title, summary_text = await self._fetch_wikipedia_summary(wiki_title, wiki_lang)
+                if localized_title and wiki_lang == "ru" and localized_title.casefold() != title.casefold():
+                    if original_title is None:
+                        original_title = title
+                    title = localized_title
+                if summary_text:
+                    description = summary_text
+
+        trailer_suffix = "трейлер" if lang in {"ru", "uz"} else "trailer"
         return MovieDetails(
             source=summary.source,
             movie_id=summary.movie_id,
-            title=summary.title,
-            original_title=summary.original_title,
+            title=title,
+            original_title=original_title,
             year=summary.year,
-            rating_kp=None,
-            rating_imdb=summary.rating,
+            rating_kp=rating_kp,
+            rating_imdb=rating_imdb,
             genres=[summary.kind] if summary.kind else [],
             countries=[],
             duration_min=None,
-            description=None,
+            description=description,
             cast=summary.extra_cast,
             poster_url=summary.poster_url,
-            kp_url=f"https://www.kinopoisk.ru/index.php?kp_query={kp_query}",
+            kp_url=kp_url,
             imdb_url=f"https://www.imdb.com/title/{summary.movie_id}/" if summary.movie_id.startswith("tt") else None,
-            trailer_query=f"{summary.title}{year_suffix} trailer",
-            is_preview_provider=True,
+            trailer_query=f"{title}{year_suffix} {trailer_suffix}".strip(),
+            is_preview_provider=(description is None and rating_kp is None),
         )
 
     async def _search_kinopoisk(self, query: str, limit: int) -> list[MovieSummary]:
@@ -262,11 +315,14 @@ class MovieService:
     async def _search_tmdb(self, query: str, *, lang: str, limit: int) -> list[MovieSummary]:
         tmdb_lang = {"ru": "ru-RU", "uz": "ru-RU", "en": "en-US"}.get(lang, "ru-RU")
         url = "https://api.themoviedb.org/3/search/multi"
+        auth_headers, auth_params = self._tmdb_auth()
+        params = {**auth_params, "query": query, "language": tmdb_lang}
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=self._timeout)) as session:
                 async with session.get(
                     url,
-                    params={"api_key": self._settings.tmdb_api_key.strip(), "query": query, "language": tmdb_lang},
+                    headers=auth_headers,
+                    params=params,
                     proxy=self._http_proxy(),
                 ) as resp:
                     if resp.status != 200:
@@ -309,18 +365,146 @@ class MovieService:
                 break
         return items
 
+    @staticmethod
+    def _parse_kp_rating_xml(xml_text: str) -> tuple[str | None, str | None]:
+        """Extract formatted Kinopoisk and IMDb ratings from rating.kinopoisk.ru XML."""
+        def _fmt(match: re.Match[str] | None) -> str | None:
+            if not match:
+                return None
+            try:
+                val = float(match.group(1))
+            except ValueError:
+                return None
+            return f"{val:.1f}" if val > 0 else None
+
+        return _fmt(_KP_RATING_RE.search(xml_text)), _fmt(_IMDB_RATING_RE.search(xml_text))
+
+    @staticmethod
+    def _pick_wiki_target(ext: _ExternalEnrichment, lang: str) -> tuple[str, str] | None:
+        if lang in {"ru", "uz"} and ext.ruwiki_title:
+            return ext.ruwiki_title, "ru"
+        if ext.enwiki_title:
+            return ext.enwiki_title, "en"
+        if ext.ruwiki_title:
+            return ext.ruwiki_title, "ru"
+        return None
+
+    @staticmethod
+    def _extract_wiki_title(wiki_url: str | None) -> str | None:
+        if not wiki_url:
+            return None
+        path = urlparse(wiki_url).path
+        if "/wiki/" not in path:
+            return None
+        raw = path.split("/wiki/", 1)[1].strip("/")
+        return unquote(raw) if raw else None
+
+    async def _fetch_external_enrichment(self, imdb_id: str) -> _ExternalEnrichment:
+        """Fetch Kinopoisk ID, KP/IMDb ratings, and Wikipedia titles via Wikidata + rating.kinopoisk.ru."""
+        if not _IMDB_ID_RE.match(imdb_id):
+            return _ExternalEnrichment()
+
+        now = time.monotonic()
+        cached = self._enrichment_cache.get(imdb_id)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+
+        sparql = (
+            "SELECT ?kp ?ruwiki ?enwiki WHERE { "
+            f'?item wdt:P345 "{imdb_id}". '
+            "OPTIONAL { ?item wdt:P2603 ?kp. } "
+            "OPTIONAL { ?ruwiki schema:about ?item; schema:isPartOf <https://ru.wikipedia.org/>. } "
+            "OPTIONAL { ?enwiki schema:about ?item; schema:isPartOf <https://en.wikipedia.org/>. } "
+            "} LIMIT 1"
+        )
+        headers = {"User-Agent": "TelegaBot/1.0 (https://github.com/ahmadjonr127-afk/tg-bot)"}
+        kp_id: str | None = None
+        ruwiki_title: str | None = None
+        enwiki_title: str | None = None
+        rating_kp: str | None = None
+        rating_imdb: str | None = None
+
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=4)) as session:
+                async with session.get(
+                    "https://query.wikidata.org/sparql",
+                    params={"format": "json", "query": sparql},
+                    headers=headers,
+                    proxy=self._http_proxy(),
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        bindings = (data.get("results") or {}).get("bindings") or []
+                        if bindings:
+                            row = bindings[0]
+                            raw_kp = str((row.get("kp") or {}).get("value") or "").strip()
+                            if raw_kp.isdigit():
+                                kp_id = raw_kp
+                            ruwiki_title = self._extract_wiki_title((row.get("ruwiki") or {}).get("value"))
+                            enwiki_title = self._extract_wiki_title((row.get("enwiki") or {}).get("value"))
+
+                if kp_id:
+                    async with session.get(
+                        f"https://rating.kinopoisk.ru/{kp_id}.xml",
+                        headers=headers,
+                        proxy=self._http_proxy(),
+                    ) as xml_resp:
+                        if xml_resp.status == 200:
+                            raw_bytes = await xml_resp.read()
+                            xml_text = raw_bytes.decode("cp1251", errors="ignore")
+                            rating_kp, rating_imdb = self._parse_kp_rating_xml(xml_text)
+        except Exception as exc:
+            logger.debug("External movie enrichment skipped for %s: %s", imdb_id, exc)
+
+        result = _ExternalEnrichment(
+            kp_id=kp_id,
+            rating_kp=rating_kp,
+            rating_imdb=rating_imdb,
+            ruwiki_title=ruwiki_title,
+            enwiki_title=enwiki_title,
+        )
+        if len(self._enrichment_cache) >= 128:
+            oldest = min(self._enrichment_cache, key=lambda k: self._enrichment_cache[k][0])
+            self._enrichment_cache.pop(oldest, None)
+        self._enrichment_cache[imdb_id] = (now + 600.0, result)
+        return result
+
+    async def _fetch_wikipedia_summary(self, title: str, lang_code: str) -> tuple[str | None, str | None]:
+        """Fetch clean title and short plot/overview extract from Wikipedia REST API."""
+        domain = "ru.wikipedia.org" if lang_code == "ru" else "en.wikipedia.org"
+        url = f"https://{domain}/api/rest_v1/page/summary/{quote(title, safe='')}"
+        headers = {"User-Agent": "TelegaBot/1.0 (https://github.com/ahmadjonr127-afk/tg-bot)"}
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=4)) as session:
+                async with session.get(url, headers=headers, proxy=self._http_proxy()) as resp:
+                    if resp.status != 200:
+                        return None, None
+                    data = await resp.json()
+        except Exception as exc:
+            logger.debug("Wikipedia summary skipped for %s (%s): %s", title, lang_code, exc)
+            return None, None
+
+        clean_title = str(data.get("title") or "").strip() or None
+        if clean_title and " (" in clean_title:
+            clean_title = clean_title.split(" (", 1)[0].strip() or clean_title
+        extract = str(data.get("extract") or "").strip() or None
+        return clean_title, extract
+
     async def _details_tmdb(self, summary: MovieSummary, *, lang: str) -> MovieDetails | None:
         tmdb_lang = {"ru": "ru-RU", "uz": "ru-RU", "en": "en-US"}.get(lang, "ru-RU")
         url = f"https://api.themoviedb.org/3/{summary.media_type}/{summary.movie_id}"
+        auth_headers, auth_params = self._tmdb_auth()
+        params = {
+            **auth_params,
+            "language": tmdb_lang,
+            "append_to_response": "external_ids,credits",
+        }
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=self._timeout)) as session:
                 async with session.get(
                     url,
-                    params={
-                        "api_key": self._settings.tmdb_api_key.strip(),
-                        "language": tmdb_lang,
-                        "append_to_response": "external_ids",
-                    },
+                    headers=auth_headers,
+                    params=params,
                     proxy=self._http_proxy(),
                 ) as resp:
                     if resp.status != 200:
@@ -336,29 +520,60 @@ class MovieService:
             orig = None
         imdb_id = (data.get("external_ids") or {}).get("imdb_id")
         vote = data.get("vote_average")
+        tmdb_rating = f"{vote:.1f}" if isinstance(vote, (int, float)) and vote > 0 else summary.rating
         runtime = data.get("runtime")
         if not runtime and isinstance(data.get("episode_run_time"), list) and data["episode_run_time"]:
             runtime = data["episode_run_time"][0]
+
+        cast_list = [
+            str(actor.get("name")).strip()
+            for actor in ((data.get("credits") or {}).get("cast") or [])[:5]
+            if isinstance(actor, dict) and actor.get("name")
+        ]
+        cast_str = ", ".join(cast_list) if cast_list else None
+        description = (data.get("overview") or "").strip() or None
+
         kp_query = quote(f"{title} {summary.year or ''}".strip())
+        kp_url = f"https://www.kinopoisk.ru/index.php?kp_query={kp_query}"
+        rating_kp: str | None = None
+        rating_imdb: str | None = tmdb_rating
+
+        if isinstance(imdb_id, str) and _IMDB_ID_RE.match(imdb_id):
+            ext = await self._fetch_external_enrichment(imdb_id)
+            if ext.kp_id:
+                kp_url = f"https://www.kinopoisk.ru/film/{ext.kp_id}/"
+            if ext.rating_kp:
+                rating_kp = ext.rating_kp
+            if ext.rating_imdb:
+                rating_imdb = ext.rating_imdb
+            if not description:
+                wiki_target = self._pick_wiki_target(ext, lang)
+                if wiki_target is not None:
+                    wiki_title, wiki_lang = wiki_target
+                    _, wiki_desc = await self._fetch_wikipedia_summary(wiki_title, wiki_lang)
+                    if wiki_desc:
+                        description = wiki_desc
+
+        trailer_suffix = "трейлер" if lang in {"ru", "uz"} else "trailer"
         return MovieDetails(
             source="tmdb",
             movie_id=summary.movie_id,
             title=title,
             original_title=orig,
             year=summary.year,
-            rating_kp=None,
-            rating_imdb=f"{vote:.1f}" if isinstance(vote, (int, float)) and vote > 0 else summary.rating,
+            rating_kp=rating_kp,
+            rating_imdb=rating_imdb,
             genres=[g["name"] for g in (data.get("genres") or []) if isinstance(g, dict) and g.get("name")],
             countries=[
                 c["name"] for c in (data.get("production_countries") or []) if isinstance(c, dict) and c.get("name")
             ],
             duration_min=int(runtime) if isinstance(runtime, int) and runtime > 0 else None,
-            description=(data.get("overview") or "").strip() or None,
-            cast=None,
+            description=description,
+            cast=cast_str,
             poster_url=f"https://image.tmdb.org/t/p/w500{data['poster_path']}" if data.get("poster_path") else summary.poster_url,
-            kp_url=f"https://www.kinopoisk.ru/index.php?kp_query={kp_query}",
+            kp_url=kp_url,
             imdb_url=f"https://www.imdb.com/title/{imdb_id}/" if imdb_id else None,
-            trailer_query=f"{title} {summary.year or ''} trailer".strip(),
+            trailer_query=f"{title} {summary.year or ''} {trailer_suffix}".strip(),
             is_preview_provider=False,
         )
 
@@ -487,3 +702,128 @@ class MovieService:
             if len(items) >= limit:
                 break
         return items
+
+    @staticmethod
+    def _parse_kp_rating_xml(xml_text: str) -> tuple[str | None, str | None]:
+        """Extract formatted Kinopoisk and IMDb ratings from rating.kinopoisk.ru XML."""
+        def _fmt(match: re.Match[str] | None) -> str | None:
+            if not match:
+                return None
+            try:
+                val = float(match.group(1))
+            except ValueError:
+                return None
+            return f"{val:.1f}" if val > 0 else None
+
+        return _fmt(_KP_RATING_RE.search(xml_text)), _fmt(_IMDB_RATING_RE.search(xml_text))
+
+    @staticmethod
+    def _pick_wiki_target(ext: _ExternalEnrichment, lang: str) -> tuple[str, str] | None:
+        if lang in {"ru", "uz"} and ext.ruwiki_title:
+            return ext.ruwiki_title, "ru"
+        if ext.enwiki_title:
+            return ext.enwiki_title, "en"
+        if ext.ruwiki_title:
+            return ext.ruwiki_title, "ru"
+        return None
+
+    @staticmethod
+    def _extract_wiki_title(wiki_url: str | None) -> str | None:
+        if not wiki_url:
+            return None
+        path = urlparse(wiki_url).path
+        if "/wiki/" not in path:
+            return None
+        raw = path.split("/wiki/", 1)[1].strip("/")
+        return unquote(raw) if raw else None
+
+    async def _fetch_external_enrichment(self, imdb_id: str) -> _ExternalEnrichment:
+        """Fetch Kinopoisk ID, KP/IMDb ratings, and Wikipedia titles via Wikidata + rating.kinopoisk.ru."""
+        if not _IMDB_ID_RE.match(imdb_id):
+            return _ExternalEnrichment()
+
+        now = time.monotonic()
+        cached = self._enrichment_cache.get(imdb_id)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+
+        sparql = (
+            "SELECT ?kp ?ruwiki ?enwiki WHERE { "
+            f'?item wdt:P345 "{imdb_id}". '
+            "OPTIONAL { ?item wdt:P2603 ?kp. } "
+            "OPTIONAL { ?ruwiki schema:about ?item; schema:isPartOf <https://ru.wikipedia.org/>. } "
+            "OPTIONAL { ?enwiki schema:about ?item; schema:isPartOf <https://en.wikipedia.org/>. } "
+            "} LIMIT 1"
+        )
+        headers = {"User-Agent": "TelegaBot/1.0 (https://github.com/ahmadjonr127-afk/tg-bot)"}
+        kp_id: str | None = None
+        ruwiki_title: str | None = None
+        enwiki_title: str | None = None
+        rating_kp: str | None = None
+        rating_imdb: str | None = None
+
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=4)) as session:
+                async with session.get(
+                    "https://query.wikidata.org/sparql",
+                    params={"format": "json", "query": sparql},
+                    headers=headers,
+                    proxy=self._http_proxy(),
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        bindings = (data.get("results") or {}).get("bindings") or []
+                        if bindings:
+                            row = bindings[0]
+                            raw_kp = str((row.get("kp") or {}).get("value") or "").strip()
+                            if raw_kp.isdigit():
+                                kp_id = raw_kp
+                            ruwiki_title = self._extract_wiki_title((row.get("ruwiki") or {}).get("value"))
+                            enwiki_title = self._extract_wiki_title((row.get("enwiki") or {}).get("value"))
+
+                if kp_id:
+                    async with session.get(
+                        f"https://rating.kinopoisk.ru/{kp_id}.xml",
+                        headers=headers,
+                        proxy=self._http_proxy(),
+                    ) as xml_resp:
+                        if xml_resp.status == 200:
+                            raw_bytes = await xml_resp.read()
+                            xml_text = raw_bytes.decode("cp1251", errors="ignore")
+                            rating_kp, rating_imdb = self._parse_kp_rating_xml(xml_text)
+        except Exception as exc:
+            logger.debug("External movie enrichment skipped for %s: %s", imdb_id, exc)
+
+        result = _ExternalEnrichment(
+            kp_id=kp_id,
+            rating_kp=rating_kp,
+            rating_imdb=rating_imdb,
+            ruwiki_title=ruwiki_title,
+            enwiki_title=enwiki_title,
+        )
+        if len(self._enrichment_cache) >= 128:
+            oldest = min(self._enrichment_cache, key=lambda k: self._enrichment_cache[k][0])
+            self._enrichment_cache.pop(oldest, None)
+        self._enrichment_cache[imdb_id] = (now + 600.0, result)
+        return result
+
+    async def _fetch_wikipedia_summary(self, title: str, lang_code: str) -> tuple[str | None, str | None]:
+        """Fetch clean title and short plot/overview extract from Wikipedia REST API."""
+        domain = "ru.wikipedia.org" if lang_code == "ru" else "en.wikipedia.org"
+        url = f"https://{domain}/api/rest_v1/page/summary/{quote(title, safe='')}"
+        headers = {"User-Agent": "TelegaBot/1.0 (https://github.com/ahmadjonr127-afk/tg-bot)"}
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=4)) as session:
+                async with session.get(url, headers=headers, proxy=self._http_proxy()) as resp:
+                    if resp.status != 200:
+                        return None, None
+                    data = await resp.json()
+        except Exception as exc:
+            logger.debug("Wikipedia summary skipped for %s (%s): %s", title, lang_code, exc)
+            return None, None
+
+        clean_title = str(data.get("title") or "").strip() or None
+        if clean_title and " (" in clean_title:
+            clean_title = clean_title.split(" (", 1)[0].strip() or clean_title
+        extract = str(data.get("extract") or "").strip() or None
+        return clean_title, extract

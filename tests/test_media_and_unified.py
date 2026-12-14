@@ -344,7 +344,17 @@ async def test_lyrics_cached_and_movie_provider_selection() -> None:
     assert MovieService(s_kp).active_provider_name == "kinopoisk"
 
     s_tmdb = Settings(_env_file=None, bot_token="123456:ABCDEF_valid_token", tmdb_api_key="tmdb_key")
-    assert MovieService(s_tmdb).active_provider_name == "tmdb"
+    tmdb_svc = MovieService(s_tmdb)
+    assert tmdb_svc.active_provider_name == "tmdb"
+    assert tmdb_svc._tmdb_auth() == ({}, {"api_key": "tmdb_key"})
+
+    s_tmdb_jwt = Settings(_env_file=None, bot_token="123456:ABCDEF_valid_token", tmdb_api_key="eyJhbGciOiJIUzI1NiJ9.abc.def")
+    assert MovieService(s_tmdb_jwt)._tmdb_auth() == ({"Authorization": "Bearer eyJhbGciOiJIUzI1NiJ9.abc.def"}, {})
+
+    assert MovieService._parse_kp_rating_xml(
+        '<rating><kp_rating num_vote="100">8.672</kp_rating><imdb_rating num_vote="200">8.8</imdb_rating></rating>'
+    ) == ("8.7", "8.8")
+    assert MovieService._extract_wiki_title("https://ru.wikipedia.org/wiki/%D0%9D%D0%B0%D1%87%D0%B0%D0%BB%D0%BE_(%D1%84%D0%B8%D0%BB%D1%8C%D0%BC,_2010)") == "Начало_(фильм,_2010)"
 
 
 @pytest.mark.asyncio
