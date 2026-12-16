@@ -1184,6 +1184,7 @@ class DownloaderService:
             if clip_dur >= 2:
                 af_filters.append("afade=t=in:st=0:d=0.35")
             if is_truncated and clip_dur >= 4:
+                fade_start = max(0.0, float(clip_dur) - 1.2)
                 af_filters.append(f"afade=t=out:st={fade_start:.2f}:d=1.2")
             if af_filters:
                 cmd.extend(["-af", ",".join(af_filters)])
