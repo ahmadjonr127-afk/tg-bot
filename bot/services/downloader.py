@@ -1112,94 +1112,119 @@ class DownloaderService:
                 clip_dur = max_duration
                 is_truncated = True
 
-            vf_filters = [
-                f"scale={size}:{size}:force_original_aspect_ratio=increase",
-                f"crop={size}:{size}",
-                "setsar=1",
-            ]
-            is_rotating = rotation_seconds > 0
-            if is_rotating:
-                # Positive angle in ffmpeg's rotate filter spins clockwise (vinyl platter feel).
-                vf_filters.append(
-                    f"rotate=2*PI*t/{rotation_seconds:g}:ow={size}:oh={size}:fillcolor=black"
-                )
-
             fps = 20
-            cmd = [
-                "ffmpeg",
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-loop",
-                "1",
-                "-framerate",
-                str(fps),
-                "-i",
-                str(cover_path),
-                "-ss",
-                str(safe_start),
-                "-t",
-                str(clip_dur),
-                "-i",
-                str(audio_path),
-                "-map",
-                "0:v:0",
-                "-map",
-                "1:a:0",
-                "-vf",
-                ",".join(vf_filters),
-                "-c:v",
-                "libx264",
-            ]
-            if not is_rotating:
-                cmd.extend(["-tune", "stillimage"])
-            cmd.extend([
-                "-preset",
-                "superfast",
-                "-crf",
-                "22",
-                "-threads",
-                "2",
-                "-profile:v",
-                "high",
-                "-level",
-                "4.1",
-                "-pix_fmt",
-                "yuv420p",
-                "-g",
-                str(fps * 2),
-                "-r",
-                str(fps),
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-ar",
-                "44100",
-                "-ac",
-                "2",
-            ])
-            af_filters: list[str] = []
-            if clip_dur >= 2:
-                af_filters.append("afade=t=in:st=0:d=0.35")
-            if is_truncated and clip_dur >= 4:
-                fade_start = max(0.0, float(clip_dur) - 1.2)
-                af_filters.append(f"afade=t=out:st={fade_start:.2f}:d=1.2")
-            if af_filters:
-                cmd.extend(["-af", ",".join(af_filters)])
-            cmd.extend(["-t", str(clip_dur), "-shortest", "-movflags", "+faststart", str(out_mp4)])
+            video_note_limit = min(self._settings.max_upload_bytes, 12 * 1024 * 1024 - 128 * 1024)
 
+            def _build_cmd(target_size: int, crf: int, maxrate_kbps: int) -> list[str]:
+                vf_filters = [
+                    f"scale={target_size}:{target_size}:force_original_aspect_ratio=increase",
+                    f"crop={target_size}:{target_size}",
+                    "setsar=1",
+                ]
+                if is_rotating:
+                    # Positive angle in ffmpeg's rotate filter spins clockwise (vinyl platter feel).
+                    vf_filters.append(
+                        f"rotate=2*PI*t/{rotation_seconds:g}:ow={target_size}:oh={target_size}:fillcolor=black"
+                    )
+
+                command = [
+                    "ffmpeg",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-loop",
+                    "1",
+                    "-framerate",
+                    str(fps),
+                    "-i",
+                    str(cover_path),
+                    "-ss",
+                    str(safe_start),
+                    "-t",
+                    str(clip_dur),
+                    "-i",
+                    str(audio_path),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "1:a:0",
+                    "-vf",
+                    ",".join(vf_filters),
+                    "-c:v",
+                    "libx264",
+                ]
+                if not is_rotating:
+                    command.extend(["-tune", "stillimage"])
+                command.extend([
+                    "-preset",
+                    "superfast",
+                    "-crf",
+                    str(crf),
+                    "-maxrate",
+                    f"{maxrate_kbps}k",
+                    "-bufsize",
+                    f"{maxrate_kbps * 2}k",
+                    "-threads",
+                    "2",
+                    "-profile:v",
+                    "high",
+                    "-level",
+                    "4.1",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-g",
+                    str(fps * 2),
+                    "-r",
+                    str(fps),
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "128k",
+                    "-ar",
+                    "44100",
+                    "-ac",
+                    "2",
+                ])
+                af_filters: list[str] = []
+                if clip_dur >= 2:
+                    af_filters.append("afade=t=in:st=0:d=0.35")
+                if is_truncated and clip_dur >= 4:
+                    fade_start = max(0.0, float(clip_dur) - 1.2)
+                    af_filters.append(f"afade=t=out:st={fade_start:.2f}:d=1.2")
+                if af_filters:
+                    command.extend(["-af", ",".join(af_filters)])
+                command.extend(["-t", str(clip_dur), "-shortest", "-movflags", "+faststart", str(out_mp4)])
+                return command
+
+            is_rotating = rotation_seconds > 0
             vnote_timeout = max(self._settings.ffmpeg_timeout, 120)
-            returncode, stderr = await self._run_subprocess(cmd, timeout=vnote_timeout)
-            if returncode != 0 or not out_mp4.is_file() or out_mp4.stat().st_size == 0:
-                lower = stderr.lower()
-                if "does not contain any stream" in lower or "output file #0 does not contain" in lower:
-                    raise NoAudioStreamError("Audio source has no valid stream")
-                raise DownloaderError(f"ffmpeg video_note failed ({returncode}): {stderr.strip()}")
+            final_length = size
+            attempts = (
+                (size, 23, 1150),
+                (min(size, 480), 26, 850),
+            )
+            for idx, (attempt_size, attempt_crf, attempt_maxrate) in enumerate(attempts):
+                cmd = _build_cmd(attempt_size, attempt_crf, attempt_maxrate)
+                returncode, stderr = await self._run_subprocess(cmd, timeout=vnote_timeout)
+                if returncode != 0 or not out_mp4.is_file() or out_mp4.stat().st_size == 0:
+                    lower = stderr.lower()
+                    if "does not contain any stream" in lower or "output file #0 does not contain" in lower:
+                        raise NoAudioStreamError("Audio source has no valid stream")
+                    raise DownloaderError(f"ffmpeg video_note failed ({returncode}): {stderr.strip()}")
 
-            if out_mp4.stat().st_size > self._settings.max_upload_bytes:
-                raise FileTooLargeError("Generated video note exceeds Telegram upload limit")
+                final_length = attempt_size
+                if out_mp4.stat().st_size <= video_note_limit:
+                    break
+                if idx == len(attempts) - 1:
+                    raise FileTooLargeError("Generated video note exceeds Telegram 12 MB video_note limit")
+                logger.info(
+                    "Video note size %d bytes exceeds %d limit; retrying at %dpx / %dkbps",
+                    out_mp4.stat().st_size,
+                    video_note_limit,
+                    attempts[idx + 1][0],
+                    attempts[idx + 1][2],
+                )
 
             probed = await self.get_media_duration(out_mp4)
             final_dur = min(60, max(1, int(round(probed if probed is not None else clip_dur))))
@@ -1207,7 +1232,7 @@ class DownloaderService:
                 file_path=out_mp4,
                 work_dir=work_dir,
                 duration=final_dur,
-                length=size,
+                length=final_length,
             )
         except Exception:
             safe_remove(work_dir)
