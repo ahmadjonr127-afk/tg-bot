@@ -125,6 +125,7 @@ class LocaleBundle:
     error_recognition_failed: str
     error_download_failed: str
     error_circle_failed: str
+    error_voice_messages_forbidden: str
     error_unexpected: str
     media_disabled: str
     movies_disabled: str
@@ -288,6 +289,9 @@ RU = LocaleBundle(
     error_recognition_failed="⚠️ Ошибка обращения к Shazam. Попробуйте ещё раз позже.",
     error_download_failed="⚠️ Не удалось скачать медиа. Проверьте ссылку и попробуйте снова.",
     error_circle_failed="⚠️ Не удалось создать музыкальный кружок. Попробуйте позже.",
+    error_voice_messages_forbidden=(
+        "🔒 Не могу отправить кружок: в ваших настройках приватности Telegram запрещены голосовые и видеосообщения."
+    ),
     error_unexpected="⚠️ Произошла непредвиденная ошибка. Попробуйте позже.",
     media_disabled="🔴 Модуль видео и музыки временно на техобслуживании. Попробуйте позже.",
     movies_disabled="🔴 Поиск фильмов временно на техобслуживании. Попробуйте позже.",
@@ -451,6 +455,9 @@ UZ = LocaleBundle(
     error_recognition_failed="⚠️ Shazam bilan bog'lanishda xatolik.",
     error_download_failed="⚠️ Yuklab bo'lmadi. Havolani tekshiring.",
     error_circle_failed="⚠️ Doira video yaratib bo'lmadi. Keyinroq urinib ko'ring.",
+    error_voice_messages_forbidden=(
+        "🔒 Doira video yuborib bo'lmadi: Telegram maxfiylik sozlamalarida ovozli va video xabarlar taqiqlangan."
+    ),
     error_unexpected="⚠️ Kutilmagan xatolik yuz berdi. Keyinroq urinib ko'ring.",
     media_disabled="🔴 Video va musiqa bo'limi vaqtincha texnik xizmatda.",
     movies_disabled="🔴 Filmlar qidiruvi vaqtincha texnik xizmatda.",
@@ -614,6 +621,9 @@ EN = LocaleBundle(
     error_recognition_failed="⚠️ Shazam service error. Please try again later.",
     error_download_failed="⚠️ Download failed. Check the link and try again.",
     error_circle_failed="⚠️ Could not create music video note. Please try again later.",
+    error_voice_messages_forbidden=(
+        "🔒 Cannot send video note: voice and video messages are restricted in your Telegram privacy settings."
+    ),
     error_unexpected="⚠️ An unexpected error occurred. Please try again later.",
     media_disabled="🔴 Video & Music module is temporarily under maintenance.",
     movies_disabled="🔴 Movie Search module is temporarily under maintenance.",

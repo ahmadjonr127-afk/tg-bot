@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import suppress
 import html
 import logging
 from decimal import Decimal
@@ -8,7 +9,7 @@ from aiogram import F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, MenuButtonCommands, Message
 
 from bot.config import Settings
 from bot.database import Database, OrderStatus, ProductType
@@ -112,6 +113,12 @@ async def cmd_start(
 ) -> None:
     await state.clear()
     await _register_user(db, message)
+    if message.bot is not None and message.chat.type == "private":
+        with suppress(Exception):
+            await message.bot.set_chat_menu_button(
+                chat_id=message.chat.id,
+                menu_button=MenuButtonCommands(),
+            )
     user = message.from_user
     is_admin = user is not None and _is_admin(user.id, settings)
     lang = await db.get_user_language(user.id, default=settings.default_lang) if user else settings.default_lang

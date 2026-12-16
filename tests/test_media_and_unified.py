@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -23,6 +24,7 @@ from yt_dlp.utils import DownloadError, GeoRestrictedError, UnavailableVideoErro
 
 from bot.config import LOCAL_API_MAX_BYTES, STANDARD_MAX_GETFILE_BYTES, STANDARD_MAX_UPLOAD_BYTES, Settings
 from bot.database import Database
+from bot.handlers.media_callbacks import _format_circle_error
 from bot.handlers.media_common import format_downloader_error, recognize_media_with_fallback, split_lyrics_chunks
 from bot.handlers.movies import MoviesFSM
 from bot.handlers.profile import RegisterFSM
@@ -555,6 +557,20 @@ async def test_unified_routers_no_competition_across_fsm_and_idle(tmp_path: Path
         await db.close()
 
 
+def test_format_circle_error_privacy_and_admin_diagnostics() -> None:
+    cfg = Settings(_env_file=None, bot_token="123456:ABCDEF_valid_token", admin_ids=[777])
+    loc_ru = get_locale("ru")
+
+    forbidden = TelegramBadRequest(method=MagicMock(), message="Bad Request: VOICE_MESSAGES_FORBIDDEN")
+    assert _format_circle_error(forbidden, cfg, loc_ru, user_id=123) == loc_ru.error_voice_messages_forbidden
+
+    generic = DownloaderError("ffmpeg failed (1): boom")
+    assert _format_circle_error(generic, cfg, loc_ru, user_id=123) == loc_ru.error_circle_failed
+    admin_msg = _format_circle_error(generic, cfg, loc_ru, user_id=777)
+    assert loc_ru.error_circle_failed in admin_msg
+    assert "[DownloaderError] ffmpeg failed (1): boom" in admin_msg
+
+
 @pytest.mark.asyncio
 async def test_temp_cleanup_and_create_bot_with_local_api(tmp_path: Path) -> None:
     temp_dir = tmp_path / "temp"
@@ -730,6 +746,20 @@ async def test_three_admin_panels_access_toggles_and_lyrics_callback(tmp_path: P
         await db.close()
 
 
+def test_format_circle_error_privacy_and_admin_diagnostics() -> None:
+    cfg = Settings(_env_file=None, bot_token="123456:ABCDEF_valid_token", admin_ids=[777])
+    loc_ru = get_locale("ru")
+
+    forbidden = TelegramBadRequest(method=MagicMock(), message="Bad Request: VOICE_MESSAGES_FORBIDDEN")
+    assert _format_circle_error(forbidden, cfg, loc_ru, user_id=123) == loc_ru.error_voice_messages_forbidden
+
+    generic = DownloaderError("ffmpeg failed (1): boom")
+    assert _format_circle_error(generic, cfg, loc_ru, user_id=123) == loc_ru.error_circle_failed
+    admin_msg = _format_circle_error(generic, cfg, loc_ru, user_id=777)
+    assert loc_ru.error_circle_failed in admin_msg
+    assert "[DownloaderError] ffmpeg failed (1): boom" in admin_msg
+
+
 def test_youtube_cookies_normalization_and_player_client_fallback(tmp_path: Path) -> None:
     # 1. Raw Netscape cookies text (without magic header) and Cookie-Editor JSON both load cleanly in MozillaCookieJar
     raw_rows = ".youtube.com\tTRUE\t/\tTRUE\t1893456000\tPREF\tf1=50000000"
@@ -887,6 +917,9 @@ async def test_cover_service_tagging_and_video_note_generation(tmp_path: Path) -
         joined = " ".join(captured_cmds[0])
         assert "scale=480:480" in joined
         assert "rotate=2*PI*t/15:ow=480:oh=480:fillcolor=black" in joined
+        assert "-preset superfast" in joined
+        assert "-threads 2" in joined
+        assert "-t 59 -shortest" in joined
         assert "-tune stillimage" not in joined
         assert "afade=t=out" in joined
     finally:
@@ -1213,4 +1246,18 @@ async def test_song_two_buttons_pagination_inline_mode_and_circle_flow(tmp_path:
             r._parent_router = None
         await media_cache.close()
         await db.close()
+
+
+def test_format_circle_error_privacy_and_admin_diagnostics() -> None:
+    cfg = Settings(_env_file=None, bot_token="123456:ABCDEF_valid_token", admin_ids=[777])
+    loc_ru = get_locale("ru")
+
+    forbidden = TelegramBadRequest(method=MagicMock(), message="Bad Request: VOICE_MESSAGES_FORBIDDEN")
+    assert _format_circle_error(forbidden, cfg, loc_ru, user_id=123) == loc_ru.error_voice_messages_forbidden
+
+    generic = DownloaderError("ffmpeg failed (1): boom")
+    assert _format_circle_error(generic, cfg, loc_ru, user_id=123) == loc_ru.error_circle_failed
+    admin_msg = _format_circle_error(generic, cfg, loc_ru, user_id=777)
+    assert loc_ru.error_circle_failed in admin_msg
+    assert "[DownloaderError] ffmpeg failed (1): boom" in admin_msg
 

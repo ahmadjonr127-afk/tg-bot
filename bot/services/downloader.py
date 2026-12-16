@@ -1124,6 +1124,7 @@ class DownloaderService:
                     f"rotate=2*PI*t/{rotation_seconds:g}:ow={size}:oh={size}:fillcolor=black"
                 )
 
+            fps = 20
             cmd = [
                 "ffmpeg",
                 "-y",
@@ -1133,7 +1134,7 @@ class DownloaderService:
                 "-loop",
                 "1",
                 "-framerate",
-                "30",
+                str(fps),
                 "-i",
                 str(cover_path),
                 "-ss",
@@ -1155,9 +1156,11 @@ class DownloaderService:
                 cmd.extend(["-tune", "stillimage"])
             cmd.extend([
                 "-preset",
-                "faster",
+                "superfast",
                 "-crf",
-                "18",
+                "22",
+                "-threads",
+                "2",
                 "-profile:v",
                 "high",
                 "-level",
@@ -1165,9 +1168,9 @@ class DownloaderService:
                 "-pix_fmt",
                 "yuv420p",
                 "-g",
-                "60",
+                str(fps * 2),
                 "-r",
-                "30",
+                str(fps),
                 "-c:a",
                 "aac",
                 "-b:a",
@@ -1181,13 +1184,13 @@ class DownloaderService:
             if clip_dur >= 2:
                 af_filters.append("afade=t=in:st=0:d=0.35")
             if is_truncated and clip_dur >= 4:
-                fade_start = max(0.0, float(clip_dur) - 1.2)
                 af_filters.append(f"afade=t=out:st={fade_start:.2f}:d=1.2")
             if af_filters:
                 cmd.extend(["-af", ",".join(af_filters)])
-            cmd.extend(["-shortest", "-movflags", "+faststart", str(out_mp4)])
+            cmd.extend(["-t", str(clip_dur), "-shortest", "-movflags", "+faststart", str(out_mp4)])
 
-            returncode, stderr = await self._run_subprocess(cmd, timeout=self._settings.ffmpeg_timeout)
+            vnote_timeout = max(self._settings.ffmpeg_timeout, 120)
+            returncode, stderr = await self._run_subprocess(cmd, timeout=vnote_timeout)
             if returncode != 0 or not out_mp4.is_file() or out_mp4.stat().st_size == 0:
                 lower = stderr.lower()
                 if "does not contain any stream" in lower or "output file #0 does not contain" in lower:

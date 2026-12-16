@@ -41,10 +41,14 @@ from bot.keyboards.media_kb import (
 from bot.media_utils import make_temp_dir, safe_remove
 from bot.services.cover_service import CoverArtService
 from bot.services.downloader import (
+    DownloadTimeoutError,
     DownloaderError,
     DownloaderService,
     DownloadedAudio,
     DownloadedVideoNote,
+    FileTooLargeError,
+    NoAudioStreamError,
+    RateLimitOrAuthError,
     UnsupportedURLError,
 )
 from bot.services.lyrics_service import LyricsService
@@ -58,6 +62,27 @@ router = Router(name="media_callbacks")
 async def _get_loc(db: Database, settings: Settings, user_id: int | None) -> LocaleBundle:
     lang = await db.get_user_language(user_id, default=settings.default_lang) if user_id else settings.default_lang
     return get_locale(lang)
+
+
+def _format_circle_error(
+    exc: Exception,
+    settings: Settings,
+    loc: LocaleBundle,
+    *,
+    user_id: int | None,
+) -> str:
+    """Format video-note failures cleanly for users while exposing diagnostics to admins."""
+    if isinstance(exc, TelegramBadRequest) and "voice_messages_forbidden" in str(exc).lower():
+        return loc.error_voice_messages_forbidden
+    if isinstance(exc, (DownloadTimeoutError, RateLimitOrAuthError, FileTooLargeError, NoAudioStreamError)):
+        return format_downloader_error(exc, settings, loc, user_id=user_id)
+
+    msg = loc.error_circle_failed
+    if user_id is not None and user_id in settings.admin_ids:
+        detail = " ".join(str(exc).split())[:280]
+        if detail:
+            msg = f"{msg}\n\n<code>[{type(exc).__name__}] {html.escape(detail)}</code>"
+    return msg
 
 
 async def send_cached_audio_if_valid(
@@ -703,6 +728,10 @@ async def cb_make_video_note(
             cached_audio = await media_cache.get_file_id(cache_kind, cache_key)
             if cached_audio is not None:
                 tg_audio_file_id = cached_audio.file_id
+        if not tg_audio_file_id and video_id and (cache_kind != "audio" or cache_key != video_id):
+            cached_yt_audio = await media_cache.get_file_id("audio", video_id)
+            if cached_yt_audio is not None:
+                tg_audio_file_id = cached_yt_audio.file_id
 
         if tg_audio_file_id and (tg_audio_size is None or tg_audio_size <= settings.max_getfile_bytes):
             try:
@@ -713,7 +742,7 @@ async def cb_make_video_note(
                     if dl_target.is_file() and dl_target.stat().st_size > 0:
                         audio_path = dl_target
             except Exception as exc:
-                logger.debug("Fast Telegram audio fetch fallback to URL (%s): %s", note_cache_key, exc)
+                logger.warning("Fast Telegram audio fetch fallback to URL (%s): %s", note_cache_key, exc)
 
         if audio_path is None:
             fallback_url = str(url) if url else (f"https://www.youtube.com/watch?v={video_id}" if video_id else "")
@@ -771,16 +800,23 @@ async def cb_make_video_note(
                 await bot.send_message(chat_id=user_id, text=loc.circle_open_bot_hint)
             except Exception:
                 pass
-    except DownloaderError as exc:
+    except (DownloaderError, TelegramBadRequest) as exc:
         logger.warning("Video note creation failed user_id=%s key=%s err=%s", user_id, note_cache_key, exc)
-        if target_msg is not None:
-            await show_error_on_status(status_msg, target_msg, loc.error_circle_failed)
-    except Exception:
+        err_text = _format_circle_error(exc, settings, loc, user_id=user_id)
+    except Exception as exc:
         logger.exception("Unexpected error creating video note user_id=%s", user_id)
-        if target_msg is not None:
-            await show_error_on_status(status_msg, target_msg, loc.error_circle_failed)
+        err_text = _format_circle_error(exc, settings, loc, user_id=user_id)
+    else:
+        err_text = None
     finally:
         safe_remove(work_dir, raw_audio_dir, video_note.work_dir if video_note else None)
+
+    if err_text is not None:
+        if target_msg is not None:
+            await show_error_on_status(status_msg, target_msg, err_text)
+        elif is_inline and user_id:
+            with suppress(Exception):
+                await bot.send_message(chat_id=user_id, text=err_text)
 
 
 @router.callback_query(ShazamDownloadCallback.filter())

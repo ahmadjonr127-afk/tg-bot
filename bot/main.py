@@ -14,7 +14,7 @@ from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import BotCommand, ErrorEvent, Update
+from aiogram.types import BotCommand, ErrorEvent, MenuButtonCommands, Update
 from pydantic import ValidationError
 
 from bot.config import Settings
@@ -312,6 +312,8 @@ async def run_bot() -> None:
                 BotCommand(command="admin", description="Админ-панель"),
             ]
         )
+    with contextlib.suppress(Exception):
+        await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
 
     await processor.recover_interrupted_orders()
     stop_event = asyncio.Event()
